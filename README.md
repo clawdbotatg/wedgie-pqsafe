@@ -20,7 +20,8 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 ## Know
 
 - The seed is not locked. Anything that rewrites slot 9 loses the key, and the Safe's money with it.
-- While it signs, the key is in the wedgie's memory, not in the secure chip.
+- While it signs, the key is in the wedgie's memory, not in the secure chip. When it's done, the key, the signer's
+  memory and all free memory are zeroed.
 - It can't read call data. A token send shows as "Send 0 ETH?" and "bytes this app can't read".
 - Needs firmware 0.3.85 or newer (the hold).
 - Installing it replaces the app on the wedgie (a wedgie runs one app). Safe Signer's key stays in the chip.
