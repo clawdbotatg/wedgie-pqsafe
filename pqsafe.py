@@ -332,7 +332,8 @@ def hold():
     if room is None:
         gc.collect()
         try:
-            room = bytearray(MAX_DATA + 64)
+            room = bytearray(9216)      # more than MAX_DATA + 64, and more than the progress bar's one block
+                                        # (8,980 bytes): given back before signing, the bar then has a hole to fit
         except MemoryError:
             pass
 
@@ -827,7 +828,7 @@ def on_sign(mid, t):
             note = "! the chip's key changed"
             W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: its seed was rewritten"})
             return
-        S.begin(st, 1, m[0:16], m[16:32], m[32:48], root, b"\0\0" + h, r)
+        S.begin_hash(st, m[0:16], m[16:32], m[32:48], root, h, r)     # 128f over 00 00 || the 32-byte hash, set in C
         out(r)
         for i in range(33):
             out(memoryview(part)[:S.fors(st, i, part)])
@@ -838,6 +839,12 @@ def on_sign(mid, t):
                 bar.to((i + 1) / 23)
             S.layer(st, part)
             out(memoryview(part)[:608])
+    except ValueError as e:             # the signer checks every part twice before it leaves (wedgie-pq slh.c):
+        if str(e) != "fault":           # a difference is a fault (a glitch, a bad bit). That part was never sent,
+            raise                       # and what was sent before it is no signature
+        note = "! fault: not signed"
+        W.send({"id": mid, "type": "error", "error": "the wedgie found a fault while signing and stopped: nothing was signed. Try again."})
+        return
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
         m = S = None
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
