@@ -15,7 +15,10 @@
 #
 # USB (one JSON line each way; everything else goes to the slot, so hello/shot/jobs still work):
 #   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<64 hex: PK.seed, PK.root>"} (pk null: no key yet)
-#   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, then pq_key. Or {"type":"refused"}.
+#   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, locks it for good, then pq_key
+#     ("locked": true). Or {"type":"refused"}.
+#   {"id":3,"type":"pq_lock"} -> a key from before version 6: asks (hold 3 s), locks its secret in the chip for
+#     good -> {"type":"pq_lock","locked":true}. Already locked: the same answer, no question.
 #   {"type":"pq_clear","at":0,"n":<bytes>,"hex":".."} (or "raw": k and k bytes after the line) -> {"type":"pq_clear",
 #     "have":n}: the next transaction's clear-signing bundle, in pieces (Safe Signer's safe_clear).
 #   {"type":"pq_data","at":0,"hex":".."} -> {"type":"pq_data","have":n}: its data in pieces, when it's long; the
@@ -36,7 +39,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-5"
+FW = "pqsafe-6"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -109,6 +112,7 @@ d = None
 keys = None
 _poll = None
 key = None          # the public key, 64 hex, or None
+locked = False      # its secret is locked in the chip for good (what was saved when it was locked)
 note = ""
 dirty = True
 
@@ -138,6 +142,35 @@ def make_seed():
     c, slot = _chip()
     c.write(slot, c.random(64), erase=True)
     c.set_metadata(slot, {0xE8: b"\x21", 0xD1: b"\xff", 0xD3: b"\x00"})     # a secret to derive from; read: never
+
+
+OPEN = b"\xe1\xfc\x07"     # a change rule: only while the object's lifecycle is below 07
+
+
+def is_locked():
+    """The chip's own word: the seed's lifecycle is 07 (operational). True, False."""
+    c, slot = _chip()
+    return c.metadata(slot).get(0xC0) == b"\x07"
+
+
+def lock_seed():
+    """FOR GOOD. The seed can never be written, erased or made readable again, by anything: its change rule is
+    "while the lifecycle is below 07", then the lifecycle goes to 07 and only ever goes up (audit 11-30, F4).
+    The way Safe Signer locks its key (safe_key._lock; tried on a real Trust M, 10-15). Deriving stays open:
+    that is how it signs. Only a secret this app set up is locked."""
+    c, slot = _chip()
+    m = c.metadata(slot)
+    if m.get(0xC0) == b"\x07":
+        return
+    if m.get(0xE8) != b"\x21" or m.get(0xD1) != b"\xff":
+        raise OSError("no secret of this app's in the chip")
+    if m.get(0xD0) != OPEN:
+        c.set_metadata(slot, {0xD0: OPEN})
+        if c.metadata(slot).get(0xD0) != OPEN:
+            raise OSError("the chip didn't take the rule: not locked")
+    c.set_metadata(slot, {0xC0: b"\x07"})
+    if c.metadata(slot).get(0xC0) != b"\x07":
+        raise OSError("the chip didn't lock")
 
 
 def parts():
@@ -196,8 +229,9 @@ def public_key():
 def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
-    global key
+    global key, locked
     key = save.load("pk", None)
+    locked = bool(key) and bool(save.load("locked", False))    # for the screen and the page; pq_lock asks the chip
 
 
 # ---- the screen: black ---------------------------------------------------------------------------
@@ -221,6 +255,8 @@ def draw_home():
         d.center_text("wedgie.dev/pqsafe", 150, GREY)
     if note:
         d.center_text(note[:28], 196, RED if note.startswith("!") else GREEN)
+    if key and not locked:
+        d.center_text("key not locked", 180 if not note else 168, RED)
     d.center_text("test: small money only", 222, GREY)
     d.show()
 
@@ -815,7 +851,7 @@ def on_make(mid):
     global key, note
     if not key:
         have = seeded()
-        if not ask("Make a new key?", ["It writes a new secret", "into the secure chip."] if not have else ["From a secret that is", "already in the secure chip.", "", "Not put there by you? It", "may be known. Press no."], "make it"):
+        if not ask("Make a new key?", ["It writes a new secret", "into the secure chip and", "locks it there for good."] if not have else ["From a secret that is", "already in the secure chip.", "It gets locked for good.", "", "Not put there by you? It", "may be known. Press no."], "make it"):
             W.send({"id": mid, "type": "refused"})
             return
         ui.progress("Making the key", "", False)
@@ -824,7 +860,43 @@ def on_make(mid):
         key = public_key()
         save.store("pk", key)
         note = "key made"
-    W.send({"id": mid, "type": "pq_key", "pk": key})
+        if public_key() == key:         # it derives the same key twice: lock it, so nothing can ever replace it
+            lock_seed()
+            _locked(True)
+            note = "key made, locked"
+    W.send({"id": mid, "type": "pq_key", "pk": key, "locked": locked})
+
+
+def _locked(v):
+    global locked
+    locked = v
+    save.store("locked", v)
+
+
+def on_lock(mid):
+    """A key from before version 6: its secret can still be rewritten (the key and its Safe's money gone).
+    The chip is asked, not the save. Locking is for good: a 3 second hold."""
+    global note
+    if not key:
+        W.send({"id": mid, "type": "error", "error": "no key yet"})
+        return
+    ui.progress("Asking the chip", "", False)
+    if not is_locked():
+        if public_key() != key:
+            W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: not locked"})
+            return
+        if not ask("Lock the key?", ["For good. Nothing can ever", "change or erase it after:", "no app, no computer,", "not you."], "hold 3 seconds", 3000):
+            W.send({"id": mid, "type": "refused"})
+            return
+        ui.progress("Locking the key", "", False)
+        lock_seed()
+        if public_key() != key:
+            note = "! locked, key changed"
+            W.send({"id": mid, "type": "error", "error": "locked, but the chip now gives another key"})
+            return
+        note = "key locked"
+    _locked(True)
+    W.send({"id": mid, "type": "pq_lock", "locked": True})
 
 
 # ---- USB -------------------------------------------------------------------------------------------
@@ -833,7 +905,13 @@ def handle(m):
     global dirty
     mid, t = m.get("id"), m.get("type")
     if t == "pq_key":
-        W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW})
+        W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW, "locked": locked})
+    elif t == "pq_lock":
+        try:
+            on_lock(mid)
+        finally:
+            _unload()
+        dirty = True
     elif t == "pq_make":
         try:
             on_make(mid)
