@@ -27,6 +27,8 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - The seed is locked in the chip for good when the key is made: nothing can rewrite, erase or read it after. A
   key made before version 6 isn't locked until you lock it (wedgie.dev/pqsafe: "Lock the key"; the wedgie asks,
   hold green 3 seconds). Until then anything that rewrites slot 9 loses the key, and the Safe's money with it.
+- "Locked" means the chip itself says so: the slot's lifecycle is 07, its change rule closes there, read is never,
+  derive is open, and nothing outside can reset it. Anything less is shown as not locked.
 - Locking is not secrecy from the wedgie's own firmware: the firmware asks the chip to derive the key to sign.
 - While it signs, the key is in the wedgie's memory, not in the secure chip. When it's done, the key, the signer's
   memory and all free memory are zeroed.

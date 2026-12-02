@@ -147,29 +147,43 @@ def make_seed():
 OPEN = b"\xe1\xfc\x07"     # a change rule: only while the object's lifecycle is below 07
 
 
+def _sealed(m):
+    """This metadata is a secret of this app's, locked for good: the lifecycle is 07 AND the change rule closes
+    at 07 (the lifecycle alone protects nothing), read never, derive always, and no update rule that could
+    reset it (D8). Review 12-02, P1-P3."""
+    return (m.get(0xC0) == b"\x07" and m.get(0xD0) in (OPEN, b"\xff") and m.get(0xE8) == b"\x21"
+            and m.get(0xD1) == b"\xff" and m.get(0xD3) == b"\x00" and 0xD8 not in m)
+
+
 def is_locked():
-    """The chip's own word: the seed's lifecycle is 07 (operational). True, False."""
+    """The chip's own word. True, False."""
     c, slot = _chip()
-    return c.metadata(slot).get(0xC0) == b"\x07"
+    return _sealed(c.metadata(slot))
 
 
 def lock_seed():
     """FOR GOOD. The seed can never be written, erased or made readable again, by anything: its change rule is
     "while the lifecycle is below 07", then the lifecycle goes to 07 and only ever goes up (audit 11-30, F4).
     The way Safe Signer locks its key (safe_key._lock; tried on a real Trust M, 10-15). Deriving stays open:
-    that is how it signs. Only a secret this app set up is locked."""
+    that is how it signs, so that rule is checked (and set) before the lock, never after. Only a secret this
+    app set up is locked."""
     c, slot = _chip()
     m = c.metadata(slot)
-    if m.get(0xC0) == b"\x07":
+    if _sealed(m):
         return
+    if m.get(0xC0) == b"\x07":          # fixed already, by something else, in a state that isn't ours: no repair
+        raise OSError("the chip's slot is fixed in a state this app can't lock: make a new key on another wedgie")
     if m.get(0xE8) != b"\x21" or m.get(0xD1) != b"\xff":
         raise OSError("no secret of this app's in the chip")
-    if m.get(0xD0) != OPEN:
-        c.set_metadata(slot, {0xD0: OPEN})
-        if c.metadata(slot).get(0xD0) != OPEN:
-            raise OSError("the chip didn't take the rule: not locked")
+    if 0xD8 in m:
+        raise OSError("the chip's slot takes updates from outside: not locked")
+    for tag, want, what in ((0xD3, b"\x00", "keep deriving open"), (0xD0, OPEN, "take the rule")):
+        if m.get(tag) != want:
+            c.set_metadata(slot, {tag: want})
+            if c.metadata(slot).get(tag) != want:
+                raise OSError("the chip didn't %s: not locked" % what)
     c.set_metadata(slot, {0xC0: b"\x07"})
-    if c.metadata(slot).get(0xC0) != b"\x07":
+    if not _sealed(c.metadata(slot)):
         raise OSError("the chip didn't lock")
 
 
@@ -743,15 +757,18 @@ def confirm(tx):
             if l[1] == RED:
                 lv = max(lv, 2 if len(l) > 2 else 1)
     rlv, g = risks(tx)
-    warn = pages(g, 11 if rlv == 2 else 7) if g else []
+    warn = pages(g, 9 if rlv == 2 else 5) if g else []      # two lines less: the chain and the nonce go under
     lv = max(lv, rlv)
     n, ms = len(pp) + len(warn), (0, 3000, 6000)[lv]
-    cn = CHAINS.get(tx["chainId"], "chain %d" % tx["chainId"])
+    cn = CHAINS.get(tx["chainId"], "unknown chain")     # its number is on the warning page, whole
 
     def foot(i):
         p = "%d/%d " % (i + 1, n) if n > 1 else ""
-        f = "%s%s, nonce %d" % (p, cn, tx["nonce"])
-        return f if len(f) <= ui.COLS_SMALL else "%s%s #%d" % (p, cn[:12], tx["nonce"])
+        for f in ("%s%s, nonce %d", "%s%s #%d"):
+            f = f % (p, cn, tx["nonce"])
+            if len(f) <= ui.COLS_SMALL:
+                return f
+        raise ValueError("too much to show")    # never a chain or a nonce cut short
 
     def yes(i):
         return "next" if i < n - 1 else "hold %d seconds" % (ms // 1000) if ms else "sign"
@@ -760,7 +777,7 @@ def confirm(tx):
             return False
     for j, p in enumerate(warn):
         i = len(pp) + j
-        if not ask([] if rlv == 2 else ["Careful"], p, yes(i), ms if i == n - 1 else 0, rlv):
+        if not ask([] if rlv == 2 else ["Careful"], p + ["", (foot(i), WHITE)], yes(i), ms if i == n - 1 else 0, rlv):
             return False
     return True
 
@@ -811,14 +828,14 @@ def on_sign(mid, t):
     bar = ui.progress("Signing", "starting")
     import pqsafe_slh as S
     gc.collect()
-    p = st = m = None
+    p = st = m = part = None
     try:
         p = parts()
         m = memoryview(p)
         st = bytearray(S.size())
         root = bytearray(16)
         r = bytearray(16)
-        part = bytearray(608)          # the biggest piece. RAM is tight
+        part = bytearray(704)          # the biggest piece of either set: a fault can't make the signer write past it
 
         def out(b):
             for i in range(0, len(b), 512):
@@ -847,6 +864,9 @@ def on_sign(mid, t):
         return
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
         m = S = None
+        if part:                        # a part that never left (a fault, a break): not kept
+            for i in range(len(part)):
+                part[i] = 0
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
         _keep()
@@ -864,13 +884,21 @@ def on_make(mid):
         ui.progress("Making the key", "", False)
         if not have:
             make_seed()
-        key = public_key()
+        k = public_key()
+        if public_key() != k:           # the chip must give the same key every time, before anything is kept
+            note = "! no key: the chip"
+            W.send({"id": mid, "type": "error", "error": "the chip gave two different keys: no key was made"})
+            return
+        key = k
         save.store("pk", key)
         note = "key made"
-        if public_key() == key:         # it derives the same key twice: lock it, so nothing can ever replace it
-            lock_seed()
-            _locked(True)
-            note = "key made, locked"
+        lock_seed()                     # so nothing can ever replace or erase it
+        _locked(True)
+        note = "key made, locked"
+        if public_key() != key:
+            note = "! locked, key changed"
+            W.send({"id": mid, "type": "error", "error": "locked, but the chip now gives another key: don't use this key"})
+            return
     W.send({"id": mid, "type": "pq_key", "pk": key, "locked": locked})
 
 
@@ -888,10 +916,10 @@ def on_lock(mid):
         W.send({"id": mid, "type": "error", "error": "no key yet"})
         return
     ui.progress("Asking the chip", "", False)
+    if public_key() != key:             # before anything else: never "locked" for a key the chip doesn't hold
+        W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: not locked"})
+        return
     if not is_locked():
-        if public_key() != key:
-            W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: not locked"})
-            return
         if not ask("Lock the key?", ["For good. Nothing can ever", "change or erase it after:", "no app, no computer,", "not you."], "hold 3 seconds", 3000):
             W.send({"id": mid, "type": "refused"})
             return
