@@ -36,7 +36,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-4"
+FW = "pqsafe-5"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -61,7 +61,10 @@ ROOM = 94               # px of lines a page has, under the Safe and the title
 # ---- what the reader takes from its app (Safe Signer's safe.py has the same) ----
 
 def coin(tx):
-    return NATIVE.get(tx["chainId"], "ETH")
+    """The chain's coin, or "coins" on a chain this app has no name for: never ETH by guess (the reader's pages
+    use this too)."""
+    c = tx["chainId"]
+    return NATIVE.get(c, "ETH") if c in CHAINS else "coins"
 
 
 def unhex(s):
@@ -191,12 +194,10 @@ def public_key():
 
 
 def find_key():
-    """The saved public key, or the chip's if it has a seed and nothing is saved."""
+    """The saved public key. A secret already in the chip with no key saved is never taken up here: only
+    "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
     global key
     key = save.load("pk", None)
-    if not key and seeded():
-        key = public_key()
-        save.store("pk", key)
 
 
 # ---- the screen: black ---------------------------------------------------------------------------
@@ -578,31 +579,34 @@ def _page(head, lines, yes, k, foot, safe, hold=0):
     """One page of the question. True on a real green (held, if hold), False on red or no answer."""
     if sum(_h(l) for l in lines) > ROOM or any(len(l[0]) > (42 if len(l) > 2 and l[2] == ADDR else 28) for l in lines):
         raise ValueError("too much to show")
+    k.pressed()                         # a press from the page before is not this page's
     d.fill(INK)
     _card(safe)
     ui.title(d, head, 54, 1, RED if any(l[1] == RED and len(l) > 2 for l in lines) else WHITE)
     _draw(lines, 76, 170, sum(_h(l, True) for l in lines) <= ROOM)
-    d.center_text(foot[:ui.COLS_SMALL], 172, GREY)
+    d.center_text(foot[:ui.COLS_SMALL], 172, WHITE)   # the chain and the nonce: the same Safe is on each chain
     return _answer(k, yes, hold)
-
-
-def _coin(tx):
-    """The chain's coin, or "coins" on a chain this app has no name for: never ETH by guess."""
-    return coin(tx) if tx["chainId"] in CHAINS else "coins"
 
 
 def _send(tx):
     """A plain send, the whole amount: nothing rounded away."""
-    a = "%s %s" % (eth(tx["value"]), _coin(tx))
+    a = "%s %s" % (eth(tx["value"]), coin(tx))
     big = [(a, INK, BIG)] if len(a) <= ui.COLS_BIG else [(r, INK) for r in _rows(a)]
     return "Send", big + ([("to this Safe", GREEN_D)] if tx["to"] == tx["safe"] else [("to", MUTED), (tx["to"], INK, ADDR)])
 
 
 def _plain(tx):
     """What this app can say with no reader loaded (no memory for it, or a batch it can't take apart)."""
+    t, lines = _bare(tx)
+    return t, lines + ([("no memory to read it", MUTED)] if tx.get("plain") else [])
+
+
+def _bare(tx):
     if tx["operation"]:
-        return "Danger", [("can take all", RED, BIG), (tx["to"], RED, ADDR)]
-    out = [(r, RED) for r in _rows("+ %s %s" % (eth(tx["value"]), _coin(tx)))] if tx["value"] else []
+        return "Danger", [("can take all", RED, BIG), ("runs this code as the Safe", RED), (tx["to"], RED, ADDR)]
+    if tx["to"] == tx["safe"]:          # owners, modules, the guard: it changes who controls the Safe
+        return "Danger", [("can take all", RED, BIG), ("changes this Safe:", RED), ("can't read how", RED)]
+    out = [(r, RED) for r in _rows("+ %s %s" % (eth(tx["value"]), coin(tx)))] if tx["value"] else []
     return "Unknown", out + [("can't read this", RED, BIG), ("on", MUTED), (tx["to"], RED, ADDR)]
 
 
@@ -632,6 +636,12 @@ def read(tx):
                 else:
                     tx["why"] = c
             tx["clear"] = None
+        except MemoryError:             # the bundle stays for the next try (on_sign)
+            raise
+        except Exception as e:          # a bundle that breaks the reader: its own red page, never an error
+            print("pqsafe: bundle:", e)
+            pages = tx["clear"] = None
+            tx.pop("pre", None)
         finally:
             _unclear()
     if pages is None:
@@ -664,7 +674,7 @@ def risks(tx):
         if tx["gasToken"] != z:
             t += ["all of its token"] + _rows(tx["gasToken"]) + ["to"]
         else:
-            t.append("all its %s, to" % _coin(tx))
+            t.append("all its %s, to" % coin(tx))
         g.append(t + (_rows(tx["refundReceiver"]) if tx["refundReceiver"] != z else ["whoever runs it."]))
     if tx["chainId"] not in CHAINS:
         lv = lv or 1
@@ -699,12 +709,17 @@ def confirm(tx):
     warn = pages(g, 11 if rlv == 2 else 7) if g else []
     lv = max(lv, rlv)
     n, ms = len(pp) + len(warn), (0, 3000, 6000)[lv]
-    foot = "PQ Safe, " + CHAINS.get(tx["chainId"], "chain %d" % tx["chainId"])
+    cn = CHAINS.get(tx["chainId"], "chain %d" % tx["chainId"])
+
+    def foot(i):
+        p = "%d/%d " % (i + 1, n) if n > 1 else ""
+        f = "%s%s, nonce %d" % (p, cn, tx["nonce"])
+        return f if len(f) <= ui.COLS_SMALL else "%s%s #%d" % (p, cn[:12], tx["nonce"])
 
     def yes(i):
         return "next" if i < n - 1 else "hold %d seconds" % (ms // 1000) if ms else "sign"
     for i, (h, lines) in enumerate(pp):
-        if not _page(h, lines, yes(i), k, ("%d/%d " % (i + 1, n) if n > 1 else "") + foot, tx["safe"], ms if i == n - 1 else 0):
+        if not _page(h, lines, yes(i), k, foot(i), tx["safe"], ms if i == n - 1 else 0):
             return False
     for j, p in enumerate(warn):
         i = len(pp) + j
@@ -789,8 +804,8 @@ def on_sign(mid, t):
             out(memoryview(part)[:608])
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
         m = S = None
+        _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
-        _unload()
         _keep()
     note = "signed"
     W.send({"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG})

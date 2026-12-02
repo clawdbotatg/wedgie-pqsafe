@@ -17,6 +17,8 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - A red page (it can't read the call, a delegatecall, an unlimited approval, a gas refund):
   hold green 6 seconds.
 - It warns, it never refuses. Red says no on every page.
+- Every page says the chain and the nonce: the same Safe address is on each chain, and a signature for a later
+  nonce stays good until that nonce is used.
 - Its questions are black, so they can't be taken for Safe Signer's white ones.
 
 ## Know
@@ -24,7 +26,9 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - The seed is not locked. Anything that rewrites slot 9 loses the key, and the Safe's money with it.
 - While it signs, the key is in the wedgie's memory, not in the secure chip. When it's done, the key, the signer's
   memory and all free memory are zeroed.
-- A call with no descriptor shows as a red "Unknown: can't read this".
+- A call with no descriptor shows as a red "Unknown: can't read this". The Safe's own call to itself that it can't
+  read: a red "Danger: can take all".
+- A secret already in the chip is used only after "Make the key" asks.
 - Needs firmware 0.3.85 or newer (the hold).
 - Installing it replaces the app on the wedgie (a wedgie runs one app). Safe Signer's key stays in the chip.
 
