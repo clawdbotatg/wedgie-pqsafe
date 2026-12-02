@@ -9,11 +9,13 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 ## What it does
 
 - Makes a key from a seed in the secure chip (Trust M, data slot 9). The seed never leaves the chip.
-- Works out the Safe transaction hash itself from the fields it is sent, and shows them.
-- A plain ETH send: one screen, press green. It signs in about 10 seconds. The signature is 17,088 bytes.
-- Call data or an unknown chain: a "Careful" page. Hold green 3 seconds.
-- Delegatecall, a call to the Safe itself, or a gas refund (each can take everything): a red page that says
-  what it can take and who gets it. Hold green 6 seconds.
+- Works out the Safe transaction hash itself from the fields it is sent.
+- Says what the transaction does with Safe Signer's own reader: the same ERC-7730 descriptors, each proven
+  against roots built into the app. A token send, a new owner, a swap, a batch: in words, a page per action.
+- Nothing red on the pages: press green. It signs in about 10 seconds. The signature is 17,088 bytes.
+- A small red line (not audited, ETH sent with a call, an unknown chain): hold green 3 seconds.
+- A red page (it can't read the call, a delegatecall, an unlimited approval, a gas refund):
+  hold green 6 seconds.
 - It warns, it never refuses. Red says no on every page.
 - Its questions are black, so they can't be taken for Safe Signer's white ones.
 
@@ -22,13 +24,19 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - The seed is not locked. Anything that rewrites slot 9 loses the key, and the Safe's money with it.
 - While it signs, the key is in the wedgie's memory, not in the secure chip. When it's done, the key, the signer's
   memory and all free memory are zeroed.
-- It can't read call data. A token send shows as "Send 0 ETH?" and "bytes this app can't read".
+- A call with no descriptor shows as a red "Unknown: can't read this".
 - Needs firmware 0.3.85 or newer (the hold).
 - Installing it replaces the app on the wedgie (a wedgie runs one app). Safe Signer's key stays in the chip.
 
 ## Files
 
 - `pqsafe.py`: the app. The USB messages are at its top.
+- `pqsafe_read.py`, `pqsafe_7730.py`, `pqsafe_8362.py`, `pqsafe_book.py`, `pqsafe_wire.py`, `pqsafe_roots.py`,
+  `pqsafe_icons.*`, `pqsafe_blockie.py`: the reader. Copies of [Safe Signer](https://github.com/clawdbotatg/wedgie-safe)'s
+  `safe_*` files, made by `tools/sync.py`. Never edit them here. After a Safe Signer release:
+  `uv run --with mpy-cross==1.29.0.post2 python3 tools/sync.py`, bump the version, ship. (An app reads only the
+  clear-signing data of the tag in its `pqsafe_roots.py`; wedgie.dev keeps old tags.)
+- The `.mpy` files are what the wedgie runs; `tools/sync.py` builds them from the `.py` beside each.
 - `pqsafe_slh.mpy`: SLH-DSA signing, machine code for the RP2040. Built from
   [`mp/slh/slh.c`](https://github.com/clawdbotatg/wedgie-pq/blob/master/mp/slh/slh.c) (the steps are in that repo's README).
 - `pqsafe_keccak.py`: keccak256, from Safe Signer.

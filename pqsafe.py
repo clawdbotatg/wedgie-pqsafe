@@ -6,33 +6,101 @@
 # anything that rewrites that slot loses the key. The public key is saved (/saves/pqsafe/pk).
 #
 # Its questions are black, not white, so they can't be taken for Safe Signer's.
-# It works out the Safe transaction hash itself from the fields it is sent, and shows those fields.
-# It warns, it never refuses (Austin, 11-30). A plain ETH send: one screen, a press. Call data or an unknown
-# chain: "Careful", hold green 3 seconds. Delegatecall, a call to the Safe itself, a gas refund (each can take
-# everything): a red screen, hold green 6 seconds. Warnings get their own pages: none is ever under the buttons.
+# It works out the Safe transaction hash itself from the fields it is sent.
+# What a transaction does is read by Safe Signer's own reader (pqsafe_read, pqsafe_7730, ...: copies made by
+# tools/sync.py, never edited here): the same ERC-7730 descriptors, proven against the same roots (pqsafe_roots).
+# It warns, it never refuses (Austin, 11-30). Nothing red: one press per page. A small red line (not audited,
+# ETH with a call, an unknown chain): hold green 3 seconds on the last page. A red page (can't read it, a
+# delegatecall, an unlimited approval, a gas refund): hold green 6 seconds. Nothing is ever under the buttons.
 #
 # USB (one JSON line each way; everything else goes to the slot, so hello/shot/jobs still work):
 #   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<64 hex: PK.seed, PK.root>"} (pk null: no key yet)
 #   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, then pq_key. Or {"type":"refused"}.
+#   {"type":"pq_clear","at":0,"n":<bytes>,"hex":".."} (or "raw": k and k bytes after the line) -> {"type":"pq_clear",
+#     "have":n}: the next transaction's clear-signing bundle, in pieces (Safe Signer's safe_clear).
+#   {"type":"pq_data","at":0,"hex":".."} -> {"type":"pq_data","have":n}: its data in pieces, when it's long; the
+#     pq_sign then says "data":"@".
+#   {"type":"pq_review","round":n,"registry":"..","root":"..","signature":".."} -> {"type":"pq_review","round":n}:
+#     a signed clear-review round (Safe Signer's safe_review).
 #   {"id":3,"type":"pq_sign","tx":{"chainId":1,"safe":"0x..","to":"0x..","value":"1000","data":"0x","operation":0,
 #     "safeTxGas":"0","baseGas":"0","gasPrice":"0","gasToken":"0x..","refundReceiver":"0x..","nonce":0}}
 #   -> on a real green press: lines '@sig "<hex>"' (the 17,088-byte signature, in order), then
 #      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":17088}
 #   -> {"id":3,"type":"refused"} (red, or no answer in 2 minutes) or {"type":"error","error":".."}
-#   hello answers also carry "pq": the public key or null.
+#   hello answers also carry "pq": the public key or null, "pq_clear": the clear-signing data it trusts,
+#   "pq_chunk", "pq_raw": hex chars and raw bytes per piece, "pq_review": the review round saved.
 import sys, select, json, time, gc, binascii
 import lcd as L
 import wedgie as W
 import save
 import ui
-from ui import WHITE, INK, GREY, GREEN, RED
+from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-3"
+FW = "pqsafe-4"
 ASK_MS = 120000
 SIG = 17088
-CHAINS = {1: "Ethereum", 8453: "Base"}
+# as Safe Signer's: the reader says a chain's name and its coin from these
+CHAINS = {1: "Ethereum", 10: "Optimism", 56: "BNB Chain", 100: "Gnosis", 137: "Polygon", 146: "Sonic", 999: "HyperEVM",
+          4663: "Robinhood", 5042: "Arc", 8453: "Base", 9745: "Plasma", 42161: "Arbitrum", 42220: "Celo",
+          43114: "Avalanche", 84532: "Base Sepolia", 11155111: "Sepolia"}
+NATIVE = {56: "BNB", 100: "XDAI", 137: "POL", 146: "S", 999: "HYPE", 5042: "USDC", 9745: "XPL", 42220: "CELO",
+          43114: "AVAX"}
 DOMAIN = binascii.unhexlify("47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218")
 SAFE_TX = binascii.unhexlify("bb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8")
+CHUNK = 2000            # hex chars per piece
+RAW = 4096              # bytes per raw piece
+MAX_DATA = 8000         # bytes of tx data
+LINE_DATA = 4096        # bytes of it a pq_sign line may carry itself
+CLEAR_BUF = 6600        # the bundle's block, taken at start while the heap is whole (Safe Signer's lesson)
+CLEAR_MAX = 10000
+BIG = "big"             # a line kind: big text
+ADDR = "addr"           # a line kind: an address in full, its blockie beside it
+ROOM = 94               # px of lines a page has, under the Safe and the title
+
+
+# ---- what the reader takes from its app (Safe Signer's safe.py has the same) ----
+
+def coin(tx):
+    return NATIVE.get(tx["chainId"], "ETH")
+
+
+def unhex(s):
+    s = str(s or "")
+    if s[:2] in ("0x", "0X"):
+        s = s[2:]
+    if len(s) % 2:
+        raise ValueError("odd hex")
+    return binascii.unhexlify(s)
+
+
+def word(n):
+    return n.to_bytes(32, "big")
+
+
+def aword(a):
+    return bytes(12) + unhex(a)
+
+
+def short(a):
+    return a[:6] + ".." + a[-4:]
+
+
+def amount(n, dec):
+    """n / 10**dec, cut (not rounded) to 6 decimals, or to 4 digits past the zeros when under 1 (0.0009026)."""
+    s = "-" if n < 0 else ""
+    n = abs(n)
+    if not dec:
+        return s + str(n)
+    w, f = divmod(n, 10 ** dec)
+    f = ("%0" + str(dec) + "d") % f
+    k = 6 if w else max(6, len(f) - len(f.lstrip("0")) + 4)
+    f = f[:k].rstrip("0")
+    return s + ("%d.%s" % (w, f) if f else str(w))
+
+
+def hx(b):
+    return "0x" + binascii.hexlify(b).decode()
+
 
 d = None
 keys = None
@@ -47,6 +115,14 @@ dirty = True
 def _chip():
     import optiga
     return optiga.Chip(), optiga.DATA[9]
+
+
+def _unload():
+    """The chip's driver out of memory: the reader needs the room for the next transaction. Not pqsafe_slh:
+    machine code is never given back, a second load would only take more."""
+    for m in ("optiga", "trustm"):
+        sys.modules.pop(m, None)
+    gc.collect()
 
 
 def seeded():
@@ -180,8 +256,13 @@ def ask(q, lines, yes, hold=0, look=0):
             raise ValueError("too much to show")
         d.center_text(s, y, c)
         y += 13
+    return _answer(k, yes, hold, look == 2)
+
+
+def _answer(k, yes, hold=0, red=False):
+    """The two bars, then the answer. hold: ms green must stay down for a yes (a white line grows on it)."""
     ui.buttons(d, yes, "no")
-    if look == 2:                       # the no bar is red on red: a white line keeps it a button
+    if red:                             # the no bar is red on red: a white line keeps it a button
         d.fill_rect(0, 212, 240, 2, WHITE)
     d.show()
     ui.drawn = time.ticks_ms()
@@ -197,7 +278,146 @@ def ask(q, lines, yes, hold=0, look=0):
     return ui.wait(k, ASK_MS, hold=hold, fill=fill)
 
 
-# ---- a Safe transaction ----------------------------------------------------------------------------
+# ---- a Safe transaction: its pieces -----------------------------------------------------------------
+# All of this is Safe Signer's (safe.py), with its lessons: bytes not hex, one block for the bundle taken at
+# start while the heap is whole, and given back only when memory runs out.
+
+pieces = []             # a big tx's data, sent ahead in pq_data lines (bytes, one per piece)
+have = 0
+room = None             # the block the joined data lands in
+clear = []              # the clear-signing bundle: pieces, or a view of clear_buf
+clear_buf = None
+clear_have = 0
+
+
+def hold():
+    global room
+    if room is None:
+        gc.collect()
+        try:
+            room = bytearray(MAX_DATA + 64)
+        except MemoryError:
+            pass
+
+
+def _piece(m):
+    """A piece's bytes: {"raw": k} and k bytes after the line, else its "hex". None for a bad one."""
+    k = m.get("raw")
+    if k is None:
+        try:
+            return binascii.unhexlify(str(m.get("hex") or ""))
+        except Exception:
+            return None
+    if not isinstance(k, int) or not 0 < k <= RAW:
+        return None
+    b = bytearray(k)
+    W.lines().raw(memoryview(b), _poll)
+    return b
+
+
+def on_data(mid, m):
+    global pieces, have
+    at = m.get("at")
+    b = _piece(m)
+    if at == 0:
+        pieces, have = [], 0
+        hold()
+    if b is not None and have + len(b) > MAX_DATA:
+        pieces, have = [], 0
+        W.send({"id": mid, "type": "error", "error": "too big: a wedgie takes up to %d bytes of tx data" % MAX_DATA})
+        return
+    if b is None or at != have or len(b) > (CHUNK // 2 if m.get("raw") is None else RAW):
+        pieces, have = [], 0
+        W.send({"id": mid, "type": "error", "error": "bad piece"})
+        return
+    m = None
+    pieces.append(b)
+    have += len(b)
+    W.send({"id": mid, "type": "pq_data", "have": have})
+
+
+def _lend():
+    """On a MemoryError: a block kept for later back to the heap. room first, clear_buf the next time."""
+    global clear_buf, room
+    if room is not None and not have:
+        room = None
+    elif clear_buf and not clear_have and not isinstance(clear, memoryview):
+        clear_buf = None
+    gc.collect()
+
+
+def _keep():
+    """room and clear_buf again once nothing big is in flight."""
+    global clear_buf
+    if have or clear_have:
+        return
+    hold()
+    if clear_buf is None:
+        gc.collect()
+        try:
+            clear_buf = bytearray(CLEAR_BUF)
+        except MemoryError:
+            pass
+
+
+def _join(parts):
+    gc.collect()
+    try:
+        return b"".join(parts)
+    except MemoryError:
+        _lend()
+        return b"".join(parts)
+
+
+def review_round():
+    v = save.load("review", None)
+    return v["round"] if v else 0
+
+
+def clear_tag():
+    try:
+        import pqsafe_roots
+        return pqsafe_roots.TAG
+    except ImportError:
+        return None
+
+
+def on_clear(mid, m):
+    global clear, clear_have
+    at = m.get("at")
+    if at == 0:
+        clear, clear_have = [], 0
+        n = m.get("n")
+        if isinstance(n, int) and 0 < n <= CLEAR_MAX:
+            if clear_buf and n <= len(clear_buf):
+                clear = memoryview(clear_buf)[:n]
+            else:
+                gc.collect()
+                try:
+                    clear = memoryview(bytearray(n))
+                except MemoryError:
+                    pass
+    k, mv = m.get("raw"), isinstance(clear, memoryview)
+    if mv and at == clear_have and isinstance(k, int) and 0 < k <= RAW and clear_have + k <= len(clear):
+        W.lines().raw(clear[clear_have:clear_have + k], _poll)
+        clear_have += k
+        W.send({"id": mid, "type": "pq_clear", "have": clear_have})
+        return
+    b = _piece(m)
+    if b is None or at != clear_have or len(b) > (CHUNK // 2 if k is None else RAW) or clear_have + len(b) > (len(clear) if mv else CLEAR_MAX):
+        clear, clear_have = [], 0
+        W.send({"id": mid, "type": "error", "error": "bad clear piece (a bundle is up to %d bytes)" % CLEAR_MAX})
+        return
+    m = None
+    if isinstance(clear, memoryview):
+        clear[clear_have:clear_have + len(b)] = b
+    else:
+        clear.append(b)
+    clear_have += len(b)
+    W.send({"id": mid, "type": "pq_clear", "have": clear_have})
+
+
+# ---- its fields ---------------------------------------------------------------------------------------
 
 def _num(v, what):
     """A whole number: an int, or a string of digits. No floats, no true/false."""
@@ -211,11 +431,52 @@ def _num(v, what):
 def _adr(v, what):
     if not isinstance(v, str) or len(v) != 42 or v[:2] != "0x":
         raise ValueError("bad " + what)
-    return binascii.unhexlify(v[2:])
+    return hx(binascii.unhexlify(v[2:]))
 
 
-def _word(n):
-    return n.to_bytes(32, "big")
+def parse(t):
+    """The fields, checked, the way the reader takes them. data "@": the pieces sent ahead. A bundle sent ahead
+    comes along as tx["clear"]. Both are used up, whatever happens."""
+    global pieces, have, room, clear, clear_have
+    if t.get("data") == "@":
+        room = None
+    parts, n, clear, clear_have = clear, clear_have, [], 0
+    try:
+        cb = (parts if n == len(parts) else None) if isinstance(parts, memoryview) else _join(parts) if parts else None
+    except MemoryError:                 # no block for it: the pages without it, never an error
+        cb = None
+    parts, pieces, have = pieces, [], 0
+    data = t.get("data") or "0x"
+    if data == "@":
+        data = _join(parts)
+        parts = None
+        gc.collect()
+    else:
+        parts = None
+        if not isinstance(data, str) or data[:2] != "0x" or len(data) > 2 + 2 * LINE_DATA:
+            raise ValueError("bad data")
+        data = binascii.unhexlify(data[2:])
+    z = "0x" + "0" * 40
+    tx = {"chainId": _num(t["chainId"], "chainId"), "safe": _adr(t["safe"], "safe"), "to": _adr(t["to"], "to"),
+          "value": _num(t.get("value", 0), "value"), "data": data, "operation": _num(t.get("operation", 0), "operation"),
+          "safeTxGas": _num(t.get("safeTxGas", 0), "safeTxGas"), "baseGas": _num(t.get("baseGas", 0), "baseGas"),
+          "gasPrice": _num(t.get("gasPrice", 0), "gasPrice"), "gasToken": _adr(t.get("gasToken") or z, "gasToken"),
+          "refundReceiver": _adr(t.get("refundReceiver") or z, "refundReceiver"), "nonce": _num(t["nonce"], "nonce")}
+    if tx["operation"] > 1:
+        raise ValueError("bad operation")
+    tx["clear"] = cb
+    tx["sim"] = None
+    return tx
+
+
+def safe_tx_hash(tx):
+    """EIP-712, as Safe 1.3+ computes getTransactionHash."""
+    from pqsafe_keccak import keccak256 as k
+    dom = k(DOMAIN + word(tx["chainId"]) + aword(tx["safe"]))
+    st = k(b"".join((SAFE_TX, aword(tx["to"]), word(tx["value"]), k(tx["data"]), word(tx["operation"]),
+                     word(tx["safeTxGas"]), word(tx["baseGas"]), word(tx["gasPrice"]), aword(tx["gasToken"]),
+                     aword(tx["refundReceiver"]), word(tx["nonce"]))))
+    return k(b"\x19\x01" + dom + st)
 
 
 def eth(wei):
@@ -224,80 +485,190 @@ def eth(wei):
     return w + ("." + f if f else "")          # all of it: nothing rounded away
 
 
-def read_tx(t):
-    """The fields, checked, and the Safe transaction hash worked out from them (EIP-712, Safe 1.3+)."""
-    from pqsafe_keccak import keccak256
-    z = "0x" + "0" * 40
-    x = {"chain": _num(t["chainId"], "chainId"), "safe": _adr(t["safe"], "safe"), "to": _adr(t["to"], "to"),
-         "value": _num(t.get("value", 0), "value"), "op": _num(t.get("operation", 0), "operation"),
-         "gas": [_num(t.get(k, 0), k) for k in ("safeTxGas", "baseGas", "gasPrice")],
-         "token": _adr(t.get("gasToken") or z, "gasToken"), "refund": _adr(t.get("refundReceiver") or z, "refundReceiver"),
-         "nonce": _num(t["nonce"], "nonce")}
-    data = t.get("data") or "0x"
-    if data[:2] != "0x" or len(data) > 2 + 2 * 4096:
-        raise ValueError("bad data")
-    data = binascii.unhexlify(data[2:])
-    if x["op"] > 1:
-        raise ValueError("bad operation")
-    x["data"] = len(data)
-    dom = keccak256(DOMAIN + _word(x["chain"]) + bytes(12) + x["safe"])
-    st = keccak256(SAFE_TX + bytes(12) + x["to"] + _word(x["value"]) + keccak256(data) + _word(x["op"])
-                   + _word(x["gas"][0]) + _word(x["gas"][1]) + _word(x["gas"][2]) + bytes(12) + x["token"]
-                   + bytes(12) + x["refund"] + _word(x["nonce"]))
-    x["hash"] = keccak256(b"\x19\x01" + dom + st)
-    return x
-
-
-def _hex(b):
-    return "0x" + binascii.hexlify(b).decode()
-
-
 def _rows(s):
     return [s[i:i + 28] for i in range(0, len(s), 28)]
 
 
-def what(x):
-    """The question: (big lines, small lines). The whole amount, however long."""
-    a = eth(x["value"]) + (" ETH?" if x["chain"] in CHAINS else " coins?")
-    if len(a) <= 10:
-        return ["Send " + a], []
-    if len(a) <= 15:
-        return ["Send", a], []
-    return [], [(r, WHITE) for r in _rows("Send " + a)]
+# ---- its pages: Safe Signer's, on black ---------------------------------------------------------------
+
+def _h(line, big=False):
+    k = line[2] if len(line) > 2 else None
+    return (30 if len(line[0]) <= 10 else 22) if k == BIG else (52 if big else 38) if k == ADDR else 6 if k == "gap" else 12
 
 
-def tx_lines(x):
-    """Who gets it, where, from which Safe. Whole addresses."""
-    return (_rows("to " + _hex(x["to"])) + ["on " + CHAINS.get(x["chain"], "an unknown chain")]
-            + _rows("Safe " + _hex(x["safe"])))
+def _on_black(c):
+    return WHITE if c == INK else GREY if c == MUTED else GREEN if c == GREEN_D else c
 
 
-def risks(x):
-    """What makes it more than a plain send: (level, groups of lines). Level 1: this app can't say what it
-    does (hold green 3 s). Level 2: it can take everything the Safe has (a red screen, hold 6 s).
-    It warns, it never refuses: the person decides."""
-    lv, g = 0, []
-    own = x["to"] == x["safe"]
-    if x["op"]:
-        lv = 2
-        g.append(["Runs that code as the Safe", "(delegatecall). It can", "take everything."])
-    if x["data"] and own:
-        lv = 2
-        g.append(["Calls the Safe itself. It", "can change the owner."])
-    if x["gas"][2]:                     # a gas price: the Safe pays (gas used + baseGas) x price to refundReceiver
+def _iconed(s, c, i, y):
+    sc = 3 if len(s) <= 10 else 2 if len(s) <= ui.COLS_BIG else 1
+    for n in (24, 16) if sc == 3 else (16,):
+        w = 8 * len(s) * sc + n + 4
+        if w <= d.width - 4:
+            import pqsafe_icons
+            x, ty = (d.width - w) // 2, y + 5 - sc
+            pqsafe_icons.draw(d, i, x, ty + (8 * sc - n) // 2, n)
+            if sc == 1:
+                d.text(s, x + n + 4, ty, c)
+            else:
+                d.big_text(s, x + n + 4, ty, c, sc)
+            return True
+    return False
+
+
+def _draw(lines, y, bottom=182, big=False):
+    import pqsafe_blockie
+    for l in lines:
+        if y + _h(l, big) > bottom:
+            break
+        s, c, k = l[0], _on_black(l[1]), (l[2] if len(l) > 2 else None)
+        if k == BIG and len(l) > 3 and l[3] is not None and _iconed(s, c, l[3], y):
+            pass
+        elif k == BIG and len(s) <= 10:
+            d.center_text(s, y + 3, c, 3)
+        elif k == BIG and len(s) <= ui.COLS_BIG:
+            d.center_text(s, y + 2, c, 2)
+        elif k == ADDR and big:
+            pqsafe_blockie.draw(d, s, 30, y + 2, 6, GREY)
+            for i in range(3):
+                d.text(s[i * 14:i * 14 + 14], 94, y + 4 + i * 15, c)
+        elif k == ADDR:
+            pqsafe_blockie.draw(d, s, 12, y + 2, 4, GREY)
+            d.text(s[:22], 54, y + 6, c)
+            d.text(s[22:], 54, y + 20, c)
+        elif s:
+            d.center_text(s, y + (4 if k == BIG else 0), c)
+        y += _h(l, big)
+    return y
+
+
+def _checksum(a):
+    from pqsafe_keccak import keccak256
+    h = a[2:].lower()
+    kh = binascii.hexlify(keccak256(h.encode())).decode()
+    return "0x" + "".join(c.upper() if int(kh[i], 16) >= 8 else c for i, c in enumerate(h))
+
+
+def _card(safe):
+    """Which Safe: its blockie and its whole address, the first 6 and last 4 in white. A green line under it."""
+    import pqsafe_blockie
+    pqsafe_blockie.draw(d, safe, 9, 5, 5, GREY)
+    a = _checksum(safe)
+    for i in range(3):
+        s = a[i * 14:i * 14 + 14]
+        for j, ch in enumerate(s):
+            n = i * 14 + j
+            d.text(ch, 60 + 8 * j, 7 + i * 13, WHITE if n < 6 or n >= 38 else GREY)
+    d.fill_rect(0, 48, 240, 2, GREEN)
+
+
+def _fit(lines):
+    """The lines in parts that each fit a page."""
+    parts, part, h = [], [], 0
+    for l in lines:
+        if part and h + _h(l) > ROOM:
+            parts.append(part)
+            part, h = [], 0
+        part.append(l)
+        h += _h(l)
+    return parts + [part] if part or not parts else parts
+
+
+def _page(head, lines, yes, k, foot, safe, hold=0):
+    """One page of the question. True on a real green (held, if hold), False on red or no answer."""
+    if sum(_h(l) for l in lines) > ROOM or any(len(l[0]) > (42 if len(l) > 2 and l[2] == ADDR else 28) for l in lines):
+        raise ValueError("too much to show")
+    d.fill(INK)
+    _card(safe)
+    ui.title(d, head, 54, 1, RED if any(l[1] == RED and len(l) > 2 for l in lines) else WHITE)
+    _draw(lines, 76, 170, sum(_h(l, True) for l in lines) <= ROOM)
+    d.center_text(foot[:ui.COLS_SMALL], 172, GREY)
+    return _answer(k, yes, hold)
+
+
+def _coin(tx):
+    """The chain's coin, or "coins" on a chain this app has no name for: never ETH by guess."""
+    return coin(tx) if tx["chainId"] in CHAINS else "coins"
+
+
+def _send(tx):
+    """A plain send, the whole amount: nothing rounded away."""
+    a = "%s %s" % (eth(tx["value"]), _coin(tx))
+    big = [(a, INK, BIG)] if len(a) <= ui.COLS_BIG else [(r, INK) for r in _rows(a)]
+    return "Send", big + ([("to this Safe", GREEN_D)] if tx["to"] == tx["safe"] else [("to", MUTED), (tx["to"], INK, ADDR)])
+
+
+def _plain(tx):
+    """What this app can say with no reader loaded (no memory for it, or a batch it can't take apart)."""
+    if tx["operation"]:
+        return "Danger", [("can take all", RED, BIG), (tx["to"], RED, ADDR)]
+    out = [(r, RED) for r in _rows("+ %s %s" % (eth(tx["value"]), _coin(tx)))] if tx["value"] else []
+    return "Unknown", out + [("can't read this", RED, BIG), ("on", MUTED), (tx["to"], RED, ADDR)]
+
+
+def _unclear():
+    for m in ("pqsafe_8362", "pqsafe_7730", "pqsafe_wire", "pqsafe_book"):     # loaded only while reading one
+        sys.modules.pop(m, None)
+    gc.collect()
+
+
+def read(tx):
+    """[(title, lines)]: what the transaction does, a page per action in a batch. Safe Signer's confirm, but it
+    never refuses: a delegatecall is its red "Danger" page, a batch it can't take apart too."""
+    if tx.get("plain"):
+        return [_plain(tx) if tx["data"] or tx["operation"] else _send(tx)]
+    if not tx["data"] and not tx["operation"]:
+        return [_send(tx)]
+    pages = None
+    if tx.get("clear"):                 # descriptors came along: read before pqsafe_read takes the heap
+        try:
+            import pqsafe_7730
+            if tx["operation"]:
+                tx["pre"] = pqsafe_7730.reads(tx)
+            else:
+                c = pqsafe_7730.read(tx, tx["clear"])
+                if isinstance(c, tuple):
+                    pages = [c]
+                else:
+                    tx["why"] = c
+            tx["clear"] = None
+        finally:
+            _unclear()
+    if pages is None:
+        try:
+            import pqsafe_read
+        except MemoryError:
+            sys.modules.pop("pqsafe_read", None)
+            _lend()
+            import pqsafe_read
+        acts = None
+        try:
+            acts = pqsafe_read.batch(tx)
+            pages = [pqsafe_read.describe(tx)] if acts is None else pqsafe_read.fold(acts)
+        except ValueError:              # a bad batch
+            pages = None
+        finally:
+            del acts
+            sys.modules.pop("pqsafe_read", None)
+            _unclear()
+    return pages or [_plain(tx)]
+
+
+def risks(tx):
+    """What no page of the reader says: (level, groups of lines). A gas refund can take everything (2).
+    A chain this app has no name for (1)."""
+    lv, g, z = 0, [], "0x" + "0" * 40
+    if tx["gasPrice"]:                  # the Safe pays (gas used + baseGas) x price to refundReceiver
         lv = 2
         t = ["Pays a gas refund: up to"]
-        if any(x["token"]):
-            t += ["all of its token"] + _rows(_hex(x["token"])) + ["to"]
+        if tx["gasToken"] != z:
+            t += ["all of its token"] + _rows(tx["gasToken"]) + ["to"]
         else:
-            t.append("all its ETH, to")
-        g.append(t + (_rows(_hex(x["refund"])) if any(x["refund"]) else ["whoever runs it."]))
-    if x["data"] and not own and not x["op"]:
+            t.append("all its %s, to" % _coin(tx))
+        g.append(t + (_rows(tx["refundReceiver"]) if tx["refundReceiver"] != z else ["whoever runs it."]))
+    if tx["chainId"] not in CHAINS:
         lv = lv or 1
-        g.append(["Calls it with %d bytes" % x["data"], "this app can't read. It", "could move tokens."])
-    if x["chain"] not in CHAINS:
-        lv = lv or 1
-        g.append(["A chain this app doesn't", "know:"] + _rows(str(x["chain"])))
+        g.append(["A chain this app doesn't", "know:"] + _rows(str(tx["chainId"])))
     return lv, g
 
 
@@ -313,43 +684,78 @@ def pages(groups, n):
     return out
 
 
-def confirm(x):
-    """The questions for one transaction. A plain send: one screen, a press. Anything else: that screen
-    (next), then every warning, the last one answered by holding green. True: sign."""
-    lv, g = risks(x)
-    big, rows = what(x)
-    if not ask(big, rows + tx_lines(x), "next" if lv else "sign"):
-        return False
-    if lv:
-        pp = pages(g, 11 if lv == 2 else 7)
-        for i, p in enumerate(pp):
-            ms = (3000 if lv == 1 else 6000) if i == len(pp) - 1 else 0
-            if not ask([] if lv == 2 else ["Careful"], p, "hold %d seconds" % (ms // 1000) if ms else "next", ms, lv):
-                return False
+def confirm(tx):
+    """Every page, in order: green goes on, red says no. The last one signs: a press if nothing is red, green
+    held 3 seconds for a small red line or an unknown chain, 6 for a red page or a gas refund."""
+    k = L.Keys(physical=True)
+    pp = [(h, part) for h, lines in read(tx) for part in _fit(lines)]
+    gc.collect()
+    lv = 0
+    for h, lines in pp:
+        for l in lines:
+            if l[1] == RED:
+                lv = max(lv, 2 if len(l) > 2 else 1)
+    rlv, g = risks(tx)
+    warn = pages(g, 11 if rlv == 2 else 7) if g else []
+    lv = max(lv, rlv)
+    n, ms = len(pp) + len(warn), (0, 3000, 6000)[lv]
+    foot = "PQ Safe, " + CHAINS.get(tx["chainId"], "chain %d" % tx["chainId"])
+
+    def yes(i):
+        return "next" if i < n - 1 else "hold %d seconds" % (ms // 1000) if ms else "sign"
+    for i, (h, lines) in enumerate(pp):
+        if not _page(h, lines, yes(i), k, ("%d/%d " % (i + 1, n) if n > 1 else "") + foot, tx["safe"], ms if i == n - 1 else 0):
+            return False
+    for j, p in enumerate(warn):
+        i = len(pp) + j
+        if not ask([] if rlv == 2 else ["Careful"], p, yes(i), ms if i == n - 1 else 0, rlv):
+            return False
     return True
 
 
 def on_sign(mid, t):
-    global note
+    global note, room, clear_buf
     if not key:
         W.send({"id": mid, "type": "error", "error": "no key yet"})
         return
     try:
-        x = read_tx(t)
+        tx = parse(t)
     except Exception as e:
         W.send({"id": mid, "type": "error", "error": "bad tx: %s" % e})
         return
-    hx = "0x" + binascii.hexlify(x["hash"]).decode()
-    gc.collect()
     try:
-        ok = confirm(x)
+        for left in (3, 2, 1, 0):       # out of memory: what's kept back to the heap, twice; then the page this
+            try:                        # app makes with no reader. Never an error for want of memory
+                ui.progress("Reading the transaction", "", False)
+                h = safe_tx_hash(tx)
+                gc.collect()
+                ok = confirm(tx)
+                break
+            except MemoryError as e:
+                print("pqsafe: no memory, tries left:", left, e)
+                if not left:
+                    raise
+                if left < 3:            # the first time the bundle stays: only a kept block goes back
+                    tx["clear"] = None
+                _unclear()
+                _unload()
+                _lend()
+                if left == 1:
+                    tx["plain"] = True
     except ValueError as e:             # it didn't fit on the screen: never sign what wasn't shown
         W.send({"id": mid, "type": "error", "error": str(e)})
         return
+    finally:
+        tx["data"] = tx["clear"] = None
+    hx_ = hx(h)
     if not ok:
         note = "! not signed"
-        W.send({"id": mid, "type": "refused", "safeTxHash": hx})
+        _keep()
+        W.send({"id": mid, "type": "refused", "safeTxHash": hx_})
         return
+    room = clear_buf = None             # signing wants the heap; _keep takes them again after
+    tx = None
+    gc.collect()
     bar = ui.progress("Signing", "starting")
     import pqsafe_slh as S
     gc.collect()
@@ -370,7 +776,7 @@ def on_sign(mid, t):
             note = "! the chip's key changed"
             W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: its seed was rewritten"})
             return
-        S.begin(st, 1, m[0:16], m[16:32], m[32:48], root, b"\0\0" + x["hash"], r)
+        S.begin(st, 1, m[0:16], m[16:32], m[32:48], root, b"\0\0" + h, r)
         out(r)
         for i in range(33):
             out(memoryview(part)[:S.fors(st, i, part)])
@@ -382,10 +788,12 @@ def on_sign(mid, t):
             S.layer(st, part)
             out(memoryview(part)[:608])
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
-        m = None
+        m = S = None
         done(p, st)
+        _unload()
+        _keep()
     note = "signed"
-    W.send({"id": mid, "type": "pq_sig", "safeTxHash": hx, "pk": key, "bytes": SIG})
+    W.send({"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG})
 
 
 def on_make(mid):
@@ -412,13 +820,27 @@ def handle(m):
     if t == "pq_key":
         W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW})
     elif t == "pq_make":
-        on_make(mid)
+        try:
+            on_make(mid)
+        finally:
+            _unload()
         dirty = True
     elif t == "pq_sign":
         on_sign(mid, m.get("tx") or {})
         dirty = True
+    elif t == "pq_data":
+        on_data(mid, m)
+    elif t == "pq_clear":
+        on_clear(mid, m)
+    elif t == "pq_review":              # a signed clear-review round: robot-checked descriptors
+        import pqsafe_7730
+        try:
+            W.send({"id": mid, "type": "pq_review", "round": pqsafe_7730.take_review(m)})
+        finally:
+            _unclear()
     elif t == "hello":
-        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key))
+        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_chunk=CHUNK, pq_raw=RAW, pq_clear=clear_tag(),
+                       pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
         import slot
         slot.handle(m)
@@ -471,11 +893,13 @@ def run():
     keys = L.Keys(physical=True)
     _poll = select.poll()
     _poll.register(sys.stdin, select.POLLIN)
+    _keep()                             # the bundle's and the data's blocks, while the heap is whole
     try:
         find_key()
     except Exception as e:              # no chip answered, or it said no: no key
         print("pqsafe: no key:", e)
-    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key))
+    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_chunk=CHUNK, pq_raw=RAW, pq_clear=clear_tag(),
+                   pq_review=review_round()))
     while True:
         keys.pressed()
         pump()
