@@ -49,6 +49,8 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - The `.mpy` files are what the wedgie runs; `tools/sync.py` builds them from the `.py` beside each.
 - `pqsafe_slh.mpy`: SLH-DSA signing, machine code for the RP2040. Built from
   [`mp/slh/slh.c`](https://github.com/clawdbotatg/wedgie-pq/blob/master/mp/slh/slh.c) (the steps are in that repo's README).
+- `pqsafe_addr.py`: the address of the key's owner contract, worked out on the wedgie (the same math as wedgie.dev's
+  `src/safe/pqaddr.ts`). The home screen shows it with its blockie: it must match "this wedgie" on wedgie.dev/pqsafe.
 - `pqsafe_keccak.py`: keccak256, from Safe Signer.
 
-Saves: `/saves/pqsafe/pk`, the public key. MIT.
+Saves: `/saves/pqsafe/pk`, the public key; `owner`, its owner contract's address. MIT.

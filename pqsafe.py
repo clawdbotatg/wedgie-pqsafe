@@ -30,8 +30,9 @@
 #   -> on a real green press: lines '@sig "<hex>"' (the 17,088-byte signature, in order), then
 #      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":17088}
 #   -> {"id":3,"type":"refused"} (red, or no answer in 2 minutes) or {"type":"error","error":".."}
-#   hello answers also carry "pq": the public key or null, "pq_clear": the clear-signing data it trusts,
-#   "pq_chunk", "pq_raw": hex chars and raw bytes per piece, "pq_review": the review round saved.
+#   hello answers also carry "pq": the public key or null, "pq_owner": its owner contract's address or null,
+#   "pq_clear": the clear-signing data it trusts, "pq_chunk", "pq_raw": hex chars and raw bytes per piece,
+#   "pq_review": the review round saved.
 import sys, select, json, time, gc, binascii
 import lcd as L
 import wedgie as W
@@ -39,7 +40,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-6"
+FW = "pqsafe-7"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -112,6 +113,7 @@ d = None
 keys = None
 _poll = None
 key = None          # the public key, 64 hex, or None
+owner = None        # its owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe
 locked = False      # its secret is locked in the chip for good (what was saved when it was locked)
 note = ""
 dirty = True
@@ -243,8 +245,9 @@ def public_key():
 def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
-    global key, locked
+    global key, locked, owner
     key = save.load("pk", None)
+    owner = None
     locked = bool(key) and bool(save.load("locked", False))    # for the screen and the page; pq_lock asks the chip
 
 
@@ -256,9 +259,44 @@ def head():
     d.center_text("PQ SAFE SIGNER", 46, GREEN)
 
 
+def find_owner():
+    """Its owner contract's address, worked out once per key (keccak in plain Python, a few seconds) and saved.
+    It can't be worked out (no memory): None, and the home screen shows the key instead."""
+    global owner
+    if not key:
+        owner = None
+        return
+    if owner is not None:
+        return
+    s = save.load("owner", None)
+    if s and s.get("pk") == key:
+        owner = s["address"]
+        return
+    owner = ""                          # tried: not again on every draw
+    ui.progress("Finding your address", "Safe owner", False)
+    try:
+        gc.collect()
+        import pqsafe_addr
+        owner = pqsafe_addr.address(key)
+        save.store("owner", {"pk": key, "address": owner})
+    except Exception as e:
+        sys.print_exception(e)
+    finally:
+        sys.modules.pop("pqsafe_addr", None)
+        gc.collect()
+
+
 def draw_home():
+    """The title, its owner contract's address (the same on every chain) as a big blockie and big text: what
+    wedgie.dev/pqsafe shows as this wedgie, to compare."""
+    find_owner()
     head()
-    if key:
+    if key and owner:
+        import pqsafe_blockie
+        pqsafe_blockie.draw(d, owner, 88, 60, 8, GREY)
+        for i in range(3):
+            d.center_text(owner[i * 14:i * 14 + 14], 130 + i * 20, WHITE, 2)
+    elif key:
         d.center_text("key", 84, GREY)
         d.center_text(key[:16], 100, WHITE)
         d.center_text(key[16:32], 114, WHITE)
@@ -267,10 +305,10 @@ def draw_home():
         d.center_text("No key yet", 92, WHITE, 2)
         d.center_text("Make one at", 136, GREY)
         d.center_text("wedgie.dev/pqsafe", 150, GREY)
-    if note:
-        d.center_text(note[:28], 196, RED if note.startswith("!") else GREEN)
     if key and not locked:
-        d.center_text("key not locked", 180 if not note else 168, RED)
+        d.center_text("key not locked", 194, RED)
+    if note:
+        d.center_text(note[:28], 208, RED if note.startswith("!") else GREEN)
     d.center_text("test: small money only", 222, GREY)
     d.show()
 
@@ -967,7 +1005,8 @@ def handle(m):
         finally:
             _unclear()
     elif t == "hello":
-        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_chunk=CHUNK, pq_raw=RAW, pq_clear=clear_tag(),
+        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_chunk=CHUNK, pq_raw=RAW,
+                       pq_clear=clear_tag(),
                        pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
         import slot
@@ -1026,7 +1065,9 @@ def run():
         find_key()
     except Exception as e:              # no chip answered, or it said no: no key
         print("pqsafe: no key:", e)
-    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_chunk=CHUNK, pq_raw=RAW, pq_clear=clear_tag(),
+    find_owner()
+    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_chunk=CHUNK, pq_raw=RAW,
+                       pq_clear=clear_tag(),
                    pq_review=review_round()))
     while True:
         keys.pressed()
