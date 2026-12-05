@@ -46,7 +46,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-8"
+FW = "pqsafe-10"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -1150,6 +1150,10 @@ def pump():
 
 def run():
     global d, keys, _poll, dirty, note
+    try:                                # the signer: 7.5 KB of machine code in one block, never given back.
+        import pqsafe_slh               # Taken now, while the heap is whole: at the first signing it found no
+    except MemoryError:                 # block that big after the second key was made (Austin, 12-05:
+        pass                            # "MemoryError: allocating 7572 bytes" on a real wedgie)
     d = L.LCD()
     keys = L.Keys(physical=True)
     _poll = select.poll()
