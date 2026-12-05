@@ -256,7 +256,11 @@ def public_key():
 def find_curve(make=False):
     """The chip's P-256 key: Safe Signer's own (KEY2, its public half kept in the chip, both locked for good:
     pqsafe_key.py is Safe Signer's code). The chip is asked at every start. make: the chip has none, so one is
-    made and locked. A chip whose key is locked by something else has none for us: SLH-DSA alone then."""
+    made and locked. A chip whose key is locked by something else has none for us: SLH-DSA alone then.
+    Only "Make the key" comes here: its public half is saved, and a start reads the save (find_key), never the
+    chip. Loading the chip's driver at every start left the heap in pieces: no room for the signing bar after a
+    long transaction (tools/pqchip.mjs, 12-05). A saved key that isn't the chip's signs nothing a Safe takes:
+    wedgie.dev checks the signature against it."""
     global curve, owner
     was = curve
     curve = None
@@ -268,6 +272,7 @@ def find_curve(make=False):
             state = "ok"
         if state == "ok":
             curve = {"x": k["x"], "y": k["y"]}
+        save.store("curve", curve)
         return state
     finally:
         if curve != was:
@@ -293,10 +298,11 @@ def webauthn_digest(h):
 def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
-    global key, locked, owner
+    global key, locked, owner, curve
     key = save.load("pk", None)
     owner = None
     locked = bool(key) and bool(save.load("locked", False))    # for the screen and the page; pq_lock asks the chip
+    curve = save.load("curve", None) if key else None
 
 
 # ---- the screen: black ---------------------------------------------------------------------------
@@ -1153,10 +1159,6 @@ def run():
         find_key()
     except Exception as e:              # no chip answered, or it said no: no key
         print("pqsafe: no key:", e)
-    try:
-        find_curve()
-    except Exception as e:              # no chip answered: one key
-        print("pqsafe: no chip key:", e)
     find_owner()
     W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
                        pq_clear=clear_tag(),

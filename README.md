@@ -64,7 +64,7 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - `pqsafe_addr.py`: the address of the owner contract (for both keys, or the post-quantum key alone), worked out on the wedgie (the same math as wedgie.dev's
   `src/safe/pqaddr.ts`). The home screen shows it with its blockie: it must match "this wedgie" on wedgie.dev/pqsafe.
 - `pqsafe_keccak.py`: keccak256, from Safe Signer.
-- `pqsafe_key.py`: the chip's P-256 key (find it, make it, lock it). Safe Signer's `safe_key.py`, copied by
+- `pqsafe_key.py`: the chip's P-256 key (find it, make it, lock it; asked of the chip only at "Make the key", then saved). Safe Signer's `safe_key.py`, copied by
   `tools/sync.py`.
 
 Saves: `/saves/pqsafe/pk`, the public key; `owner`, its owner contract's address. MIT.

@@ -8,7 +8,7 @@ import os, re, subprocess, sys
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "wedgie-safe")
 MODS = ("read", "7730", "8362", "book", "wire", "roots", "icons", "blockie", "key")
-MPY = ("pqsafe", "pqsafe_addr", "pqsafe_read", "pqsafe_7730", "pqsafe_8362", "pqsafe_book", "pqsafe_wire")
+MPY = ("pqsafe", "pqsafe_addr", "pqsafe_key", "pqsafe_read", "pqsafe_7730", "pqsafe_8362", "pqsafe_book", "pqsafe_wire")
 NAME = re.compile(r"\bsafe_(%s|keccak)\b" % "|".join(MODS))
 
 sha = subprocess.run(["git", "-C", SRC, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()

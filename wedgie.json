@@ -17,7 +17,7 @@
         "pqsafe_icons.bin",
         "pqsafe_blockie.py",
         "pqsafe_keccak.py",
-        "pqsafe_key.py",
+        "pqsafe_key.mpy",
         "pqsafe_slh.mpy"
       ],
       "version": "8",
