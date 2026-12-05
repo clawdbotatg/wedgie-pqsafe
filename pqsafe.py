@@ -1017,7 +1017,7 @@ def on_make(mid):
         try:
             state = find_curve()
             if state == "none":
-                if ask("Add the chip key?", ["A second key, made in the", "secure chip, locked for", "good. A Safe needs both.", "", "It replaces a Safe Signer", "key from before version 13."], "make it"):
+                if ask("Add the chip key?", ["Made in the secure chip,", "locked for good.", "", "It replaces a Safe Signer", "key from before version 13."], "make it"):
                     ui.progress("Making the key", "in the chip", False)
                     find_curve(True)
                     note = "both keys made"
