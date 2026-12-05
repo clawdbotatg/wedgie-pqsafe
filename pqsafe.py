@@ -30,6 +30,12 @@
 #   -> on a real green press: lines '@sig "<hex>"' (the 17,088-byte signature, in order), then
 #      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":17088}
 #   -> {"id":3,"type":"refused"} (red, or no answer in 2 minutes) or {"type":"error","error":".."}
+#   Both keys (version 8): the chip's P-256 key (Safe Signer's own: KEY2, locked for good) signs too, and a Safe
+#   whose owner is wedgie-pq's BothSigner needs both. pq_key, pq_make and hello carry "curve": {"x","y"} or null.
+#   pq_make makes the P-256 key too when the chip has none (it asks). A pq_sign with "both": true signs with
+#   both: the P-256 key signs the Safe tx hash as a WebAuthn message (as Safe Signer does), the SLH-DSA key
+#   signs keccak256(DOMAIN, chainId, the owner contract, the Safe tx hash). The pq_sig then carries "curve":
+#   {"r","s","authenticatorData","clientDataFields"} and "slhHash".
 #   hello answers also carry "pq": the public key or null, "pq_owner": its owner contract's address or null,
 #   "pq_clear": the clear-signing data it trusts, "pq_chunk", "pq_raw": hex chars and raw bytes per piece,
 #   "pq_review": the review round saved.
@@ -40,7 +46,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-7"
+FW = "pqsafe-8"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -51,6 +57,9 @@ NATIVE = {56: "BNB", 100: "XDAI", 137: "POL", 146: "S", 999: "HYPE", 5042: "USDC
           43114: "AVAX"}
 DOMAIN = binascii.unhexlify("47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218")
 SAFE_TX = binascii.unhexlify("bb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8")
+BOTH_DOMAIN = binascii.unhexlify("1cc5aff5f16cbaebd16e1a5896134bf4a78dd2f0b7c8a9b9560e9eeef201c686")   # keccak256("wedgie-pq BothSigner v1")
+RP_ID = b"wedgie.dev"   # the P-256 half is a WebAuthn message, as Safe Signer's
+FIELDS = '"origin":"https://wedgie.dev"'
 CHUNK = 2000            # hex chars per piece
 RAW = 4096              # bytes per raw piece
 MAX_DATA = 8000         # bytes of tx data
@@ -113,7 +122,9 @@ d = None
 keys = None
 _poll = None
 key = None          # the public key, 64 hex, or None
-owner = None        # its owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe
+curve = None        # the chip's P-256 key, {"x": "0x..", "y": "0x.."}, or None: with it a Safe's owner needs both
+owner = None        # the owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe.
+                    # With a P-256 key it is the one that needs both keys; without, the SLH-DSA key's alone
 locked = False      # its secret is locked in the chip for good (what was saved when it was locked)
 note = ""
 dirty = True
@@ -129,7 +140,7 @@ def _chip():
 def _unload():
     """The chip's driver out of memory: the reader needs the room for the next transaction. Not pqsafe_slh:
     machine code is never given back, a second load would only take more."""
-    for m in ("optiga", "trustm"):
+    for m in ("optiga", "trustm", "pqsafe_key"):
         sys.modules.pop(m, None)
     gc.collect()
 
@@ -242,6 +253,43 @@ def public_key():
         done(p, st)
 
 
+def find_curve(make=False):
+    """The chip's P-256 key: Safe Signer's own (KEY2, its public half kept in the chip, both locked for good:
+    pqsafe_key.py is Safe Signer's code). The chip is asked at every start. make: the chip has none, so one is
+    made and locked. A chip whose key is locked by something else has none for us: SLH-DSA alone then."""
+    global curve, owner
+    was = curve
+    curve = None
+    try:
+        import pqsafe_key
+        state, k = pqsafe_key.start(None)
+        if state == "none" and make:
+            k = pqsafe_key.make()
+            state = "ok"
+        if state == "ok":
+            curve = {"x": k["x"], "y": k["y"]}
+        return state
+    finally:
+        if curve != was:
+            owner = None                # another owner contract: worked out again
+        _unload()
+
+
+def _curve_sign(dg):
+    import optiga
+    return optiga.Chip().sign(optiga.KEY2, dg)
+
+
+def webauthn_digest(h):
+    """What the chip's P-256 key signs: the WebAuthn message Safe's signer contract rebuilds, the Safe tx hash
+    as its challenge (Safe Signer's safe.py, the same bytes)."""
+    import hashlib
+    auth = hashlib.sha256(RP_ID).digest() + b"\x05\x00\x00\x00\x00"     # user present + verified
+    ch = binascii.b2a_base64(h).decode().strip().rstrip("=").replace("+", "-").replace("/", "_")
+    cdj = '{"type":"webauthn.get","challenge":"' + ch + '",' + FIELDS + "}"
+    return auth, hashlib.sha256(auth + hashlib.sha256(cdj.encode()).digest()).digest()
+
+
 def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
@@ -269,7 +317,8 @@ def find_owner():
     if owner is not None:
         return
     s = save.load("owner", None)
-    if s and s.get("pk") == key:
+    cx = curve["x"] if curve else None
+    if s and s.get("pk") == key and s.get("x") == cx:
         owner = s["address"]
         return
     owner = ""                          # tried: not again on every draw
@@ -277,8 +326,8 @@ def find_owner():
     try:
         gc.collect()
         import pqsafe_addr
-        owner = pqsafe_addr.address(key)
-        save.store("owner", {"pk": key, "address": owner})
+        owner = pqsafe_addr.both(key, curve["x"], curve["y"]) if curve else pqsafe_addr.address(key)
+        save.store("owner", {"pk": key, "x": cx, "address": owner})
     except Exception as e:
         sys.print_exception(e)
     finally:
@@ -307,6 +356,8 @@ def draw_home():
         d.center_text("wedgie.dev/pqsafe", 150, GREY)
     if key and not locked:
         d.center_text("key not locked", 194, RED)
+    elif key and owner:
+        d.center_text("needs both keys" if curve else "one key: add the chip key", 194, GREY)
     if note:
         d.center_text(note[:28], 208, RED if note.startswith("!") else GREEN)
     d.center_text("test: small money only", 222, GREY)
@@ -825,11 +876,16 @@ def on_sign(mid, t):
     if not key:
         W.send({"id": mid, "type": "error", "error": "no key yet"})
         return
+    two = t.get("both") is True         # the Safe's owner needs both keys: the page says so, it read the chain
+    if two and not (curve and owner):
+        W.send({"id": mid, "type": "error", "error": "this wedgie has no second key yet: add the chip key first"})
+        return
     try:
         tx = parse(t)
     except Exception as e:
         W.send({"id": mid, "type": "error", "error": "bad tx: %s" % e})
         return
+    chain = tx["chainId"]
     try:
         for left in (3, 2, 1, 0):       # out of memory: what's kept back to the heap, twice; then the page this
             try:                        # app makes with no reader. Never an error for want of memory
@@ -866,8 +922,17 @@ def on_sign(mid, t):
     bar = ui.progress("Signing", "starting")
     import pqsafe_slh as S
     gc.collect()
-    p = st = m = part = None
+    p = st = m = part = cv = None
     try:
+        if two:                         # the chip's own key first: it signs the Safe tx hash, as Safe Signer does
+            auth, dg = webauthn_digest(h)
+            cr, cs = _curve_sign(dg)
+            cv = {"r": "0x%064x" % cr, "s": "0x%064x" % cs, "authenticatorData": hx(auth), "clientDataFields": FIELDS}
+            from pqsafe_keccak import keccak256
+            # the SLH-DSA key signs the hash tied to the chain and the owner contract (BothSigner.slhHash)
+            h = keccak256(BOTH_DOMAIN + word(chain) + aword(owner) + h)
+            auth = dg = keccak256 = None
+            gc.collect()
         p = parts()
         m = memoryview(p)
         st = bytearray(S.size())
@@ -909,7 +974,11 @@ def on_sign(mid, t):
         done(p, st)
         _keep()
     note = "signed"
-    W.send({"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG})
+    m = {"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG}
+    if cv:
+        m["curve"] = cv
+        m["slhHash"] = hx(h)
+    W.send(m)
 
 
 def on_make(mid):
@@ -937,7 +1006,26 @@ def on_make(mid):
             note = "! locked, key changed"
             W.send({"id": mid, "type": "error", "error": "locked, but the chip now gives another key: don't use this key"})
             return
-    W.send({"id": mid, "type": "pq_key", "pk": key, "locked": locked})
+    err = None
+    if not curve:                       # the second key: the chip's own P-256 key, Safe Signer's if it has one
+        try:
+            state = find_curve()
+            if state == "none":
+                if ask("Add the chip key?", ["A second key, made in the", "secure chip, locked for", "good. A Safe needs both.", "", "It replaces a Safe Signer", "key from before version 13."], "make it"):
+                    ui.progress("Making the key", "in the chip", False)
+                    find_curve(True)
+                    note = "both keys made"
+                else:
+                    err = "refused"
+            elif state != "ok":
+                err = "the chip's P-256 key is locked by something else: this wedgie signs with one key"
+        except Exception as e:
+            sys.print_exception(e)
+            err = "the chip key: %s" % e
+    m = {"id": mid, "type": "pq_key", "pk": key, "locked": locked, "curve": curve}
+    if err:
+        m["curve_error"] = err
+    W.send(m)
 
 
 def _locked(v):
@@ -978,7 +1066,7 @@ def handle(m):
     global dirty
     mid, t = m.get("id"), m.get("type")
     if t == "pq_key":
-        W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW, "locked": locked})
+        W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW, "locked": locked, "curve": curve})
     elif t == "pq_lock":
         try:
             on_lock(mid)
@@ -1005,7 +1093,7 @@ def handle(m):
         finally:
             _unclear()
     elif t == "hello":
-        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_chunk=CHUNK, pq_raw=RAW,
+        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
                        pq_clear=clear_tag(),
                        pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
@@ -1065,8 +1153,12 @@ def run():
         find_key()
     except Exception as e:              # no chip answered, or it said no: no key
         print("pqsafe: no key:", e)
+    try:
+        find_curve()
+    except Exception as e:              # no chip answered: one key
+        print("pqsafe: no chip key:", e)
     find_owner()
-    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_chunk=CHUNK, pq_raw=RAW,
+    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
                        pq_clear=clear_tag(),
                    pq_review=review_round()))
     while True:
