@@ -46,7 +46,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-10"
+FW = "pqsafe-11"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -138,10 +138,11 @@ def _chip():
 
 
 def _unload():
-    """The chip's driver out of memory: the reader needs the room for the next transaction. Not pqsafe_slh:
-    machine code is never given back, a second load would only take more."""
-    for m in ("optiga", "trustm", "pqsafe_key"):
-        sys.modules.pop(m, None)
+    """The key maker out of memory. Not the chip's driver (optiga, trustm) and not pqsafe_slh: run() loads them
+    once and they stay. Loading the driver at each signing put it in whatever holes the reader had left: the
+    heap had 35 KB free then, in pieces of 2 to 4 KB, and on a real wedgie one piece was too small
+    ("allocating 1280 bytes", Austin, 12-06). Kept loaded, the chip step allocates nothing."""
+    sys.modules.pop("pqsafe_key", None)
     gc.collect()
 
 
@@ -1150,10 +1151,11 @@ def pump():
 
 def run():
     global d, keys, _poll, dirty, note
-    try:                                # the signer: 7.5 KB of machine code in one block, never given back.
-        import pqsafe_slh               # Taken now, while the heap is whole: at the first signing it found no
-    except MemoryError:                 # block that big after the second key was made (Austin, 12-05:
-        pass                            # "MemoryError: allocating 7572 bytes" on a real wedgie)
+    try:                                # what signing needs, loaded now, while the heap is whole, and kept: the
+        import optiga                   # chip's driver, and the signer (7.5 KB of machine code in one block).
+        import pqsafe_slh               # Loaded at the first signing they found no room on a real wedgie
+    except MemoryError:                 # (Austin, 12-05: "allocating 7572 bytes"; 12-06: "allocating 1280
+        pass                            # bytes" for the driver). tools/pqreal.mjs in wedgie-dev runs it all
     d = L.LCD()
     keys = L.Keys(physical=True)
     _poll = select.poll()
