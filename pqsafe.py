@@ -46,7 +46,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-11"
+FW = "pqsafe-12"
 ASK_MS = 120000
 SIG = 17088
 # as Safe Signer's: the reader says a chain's name and its coin from these
@@ -138,11 +138,11 @@ def _chip():
 
 
 def _unload():
-    """The key maker out of memory. Not the chip's driver (optiga, trustm) and not pqsafe_slh: run() loads them
-    once and they stay. Loading the driver at each signing put it in whatever holes the reader had left: the
-    heap had 35 KB free then, in pieces of 2 to 4 KB, and on a real wedgie one piece was too small
-    ("allocating 1280 bytes", Austin, 12-06). Kept loaded, the chip step allocates nothing."""
-    sys.modules.pop("pqsafe_key", None)
+    """The chip's driver out of memory: the reader needs the room for the next transaction. Version 11 kept it
+    loaded (14 KB) and the reader then had no room on a real wedgie: "add an owner" came up as the red "can't
+    read this" (Austin, 12-06). Not pqsafe_slh: machine code is never given back."""
+    for m in ("optiga", "trustm", "pqsafe_key"):
+        sys.modules.pop(m, None)
     gc.collect()
 
 
@@ -923,23 +923,35 @@ def on_sign(mid, t):
         _keep()
         W.send({"id": mid, "type": "refused", "safeTxHash": hx_})
         return
-    room = clear_buf = None             # signing wants the heap; _keep takes them again after
+    clear_buf = None                    # signing wants the heap; _keep takes them again after
     tx = None
     gc.collect()
-    bar = ui.progress("Signing", "starting")
-    import pqsafe_slh as S
-    gc.collect()
-    p = st = m = part = cv = None
-    try:
-        if two:                         # the chip's own key first: it signs the Safe tx hash, as Safe Signer does
+    cv = None
+    if two:                             # the chip's own key first: it signs the Safe tx hash, as Safe Signer does.
+        # Its driver (14 KB) loads here and goes again. room is still held: it is the bar's block, and what the
+        # chip step leaves behind (its answer) must not land in it. Kept loaded from the start (version 11) the
+        # reader had 14 KB less.
+        ui.progress("Signing", "starting", False)
+        try:
             auth, dg = webauthn_digest(h)
             cr, cs = _curve_sign(dg)
             cv = {"r": "0x%064x" % cr, "s": "0x%064x" % cs, "authenticatorData": hx(auth), "clientDataFields": FIELDS}
             from pqsafe_keccak import keccak256
             # the SLH-DSA key signs the hash tied to the chain and the owner contract (BothSigner.slhHash)
             h = keccak256(BOTH_DOMAIN + word(chain) + aword(owner) + h)
-            auth = dg = keccak256 = None
-            gc.collect()
+        except BaseException:
+            _unload()
+            _keep()
+            raise
+        auth = dg = keccak256 = cr = cs = None
+        _unload()
+    room = None
+    gc.collect()
+    bar = ui.progress("Signing", "starting")
+    import pqsafe_slh as S
+    gc.collect()
+    p = st = m = part = None
+    try:
         p = parts()
         m = memoryview(p)
         st = bytearray(S.size())
@@ -979,7 +991,8 @@ def on_sign(mid, t):
                 part[i] = 0
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
-        _keep()
+        bar = None                      # its 9 KB block back first: _keep's blocks then go where they were. With
+        _keep()                         # the bar still held they went elsewhere, and the next signing had no bar
     note = "signed"
     m = {"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG}
     if cv:
@@ -1149,13 +1162,34 @@ def pump():
         gc.collect()
 
 
+def _names():
+    """Every module a signing loads, loaded once now and dropped: their names are then in MicroPython's table of
+    names. That table grows by doubling, and its next size (1280 names) is one block of 8.7 KB, kept for good.
+    It used to grow at the first signing, wherever the last new name came up: in the chip's driver ("MemoryError:
+    allocating 1280 bytes" is 1280 names, not bytes: version 10 on a real wedgie, Austin, 12-06) or in the reader
+    (version 11: no block that big, so "add an owner" came up as the red "can't read this"). Now it grows here,
+    while the heap is whole, and a signing adds no name. tools/pqreal.mjs in wedgie-dev runs both, the drive on."""
+    was = list(sys.modules)
+    for m in ("optiga", "pqsafe_key", "pqsafe_7730", "pqsafe_8362", "pqsafe_wire", "pqsafe_book", "pqsafe_read",
+              "pqsafe_addr", "pqsafe_keccak", "pqsafe_blockie", "pqsafe_icons", "pqsafe_roots", "loader", "hashlib",
+              "slot", "hatch"):
+        try:
+            __import__(m)
+        except Exception as e:
+            print("pqsafe: names:", m, e)
+        for k in list(sys.modules):
+            if k not in was:
+                sys.modules.pop(k)
+        gc.collect()
+
+
 def run():
     global d, keys, _poll, dirty, note
-    try:                                # what signing needs, loaded now, while the heap is whole, and kept: the
-        import optiga                   # chip's driver, and the signer (7.5 KB of machine code in one block).
-        import pqsafe_slh               # Loaded at the first signing they found no room on a real wedgie
-    except MemoryError:                 # (Austin, 12-05: "allocating 7572 bytes"; 12-06: "allocating 1280
-        pass                            # bytes" for the driver). tools/pqreal.mjs in wedgie-dev runs it all
+    try:                                # the signer: 7.5 KB of machine code in one block, never given back.
+        import pqsafe_slh               # Taken now, while the heap is whole: at the first signing it found no
+    except MemoryError:                 # block that big after the second key was made (Austin, 12-05:
+        pass                            # "MemoryError: allocating 7572 bytes" on a real wedgie)
+    _names()
     d = L.LCD()
     keys = L.Keys(physical=True)
     _poll = select.poll()
