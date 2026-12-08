@@ -1,9 +1,15 @@
-# PQ Safe Signer: signs Safe transactions with a post-quantum key (SLH-DSA-SHA2-128f, NIST FIPS 205).
-# A test: small money only. The page: wedgie.dev/pqsafe. The contracts: github.com/clawdbotatg/wedgie-pq.
+# PQ Safe Signer: signs Safe transactions with a post-quantum key: leanSphincs-f, from SPHINCS-
+# (github.com/nconsigny/SPHINCS-, by Nicolas Consigny). Hashes only (keccak). Checked on chain by their verifier,
+# byte for byte. A test: small money only. The page: wedgie.dev/pqsafe. The contracts and the signer's C source:
+# github.com/clawdbotatg/wedgie-pq (mp/lsf).
 #
-# The key: 48 bytes the secure chip (Trust M) derives from a seed in its data slot 9. The seed never leaves
-# the chip. The derived key is in this wedgie's memory while it signs, then wiped (done()). The seed is not locked:
-# anything that rewrites that slot loses the key. The public key is saved (/saves/pqsafe/pk).
+# The key: 32 bytes the secure chip (Trust M) derives from a seed in its data slot 9. The seed never leaves
+# the chip and is locked there for good. The derived key is in this wedgie's memory while it signs, then wiped
+# (done()). Saved (/saves/pqsafe): the public key (lpk), 1,024 nodes of its tree (n0..n15, 16 KB, nothing secret:
+# signing is 8 seconds with them, 7 minutes without), and how many times it signed (count).
+# The key is good for 20,000 signatures (SPHINCS-'s "Light" tier). The count is on the home screen. Past 18,000
+# every signing warns; past 20,000 the warning is red. It warns, it never refuses.
+# A signature is checked on the wedgie, the way the contract checks it, before any byte of it leaves.
 #
 # Its questions are black, not white, so they can't be taken for Safe Signer's.
 # It works out the Safe transaction hash itself from the fields it is sent.
@@ -14,9 +20,10 @@
 # delegatecall, an unlimited approval, a gas refund): hold green 6 seconds. Nothing is ever under the buttons.
 #
 # USB (one JSON line each way; everything else goes to the slot, so hello/shot/jobs still work):
-#   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<64 hex: PK.seed, PK.root>"} (pk null: no key yet)
-#   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, locks it for good, then pq_key
-#     ("locked": true). Or {"type":"refused"}.
+#   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<64 hex: P, the root>","count":n} (pk null: no key yet)
+#   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, locks it for good, works the key out
+#     (7 minutes; lines '@making <n>' on the way, n of 1024), then pq_key ("locked": true).
+#     Or {"type":"refused"}.
 #   {"id":3,"type":"pq_lock"} -> a key from before version 6: asks (hold 3 s), locks its secret in the chip for
 #     good -> {"type":"pq_lock","locked":true}. Already locked: the same answer, no question.
 #   {"type":"pq_clear","at":0,"n":<bytes>,"hex":".."} (or "raw": k and k bytes after the line) -> {"type":"pq_clear",
@@ -27,16 +34,16 @@
 #     a signed clear-review round (Safe Signer's safe_review).
 #   {"id":3,"type":"pq_sign","tx":{"chainId":1,"safe":"0x..","to":"0x..","value":"1000","data":"0x","operation":0,
 #     "safeTxGas":"0","baseGas":"0","gasPrice":"0","gasToken":"0x..","refundReceiver":"0x..","nonce":0}}
-#   -> on a real green press: lines '@sig "<hex>"' (the 17,088-byte signature, in order), then
-#      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":17088}
+#   -> on a real green press: lines '@sig "<hex>"' (the 4,660-byte signature, in order), then
+#      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":4660,"count":n}
 #   -> {"id":3,"type":"refused"} (red, or no answer in 2 minutes) or {"type":"error","error":".."}
 #   Both keys (version 8): the chip's P-256 key (Safe Signer's own: KEY2, locked for good) signs too, and a Safe
 #   whose owner is wedgie-pq's BothSigner needs both. pq_key, pq_make and hello carry "curve": {"x","y"} or null.
 #   pq_make makes the P-256 key too when the chip has none (it asks). A pq_sign with "both": true signs with
-#   both: the P-256 key signs the Safe tx hash as a WebAuthn message (as Safe Signer does), the SLH-DSA key
+#   both: the P-256 key signs the Safe tx hash as a WebAuthn message (as Safe Signer does), the post-quantum key
 #   signs keccak256(DOMAIN, chainId, the owner contract, the Safe tx hash). The pq_sig then carries "curve":
 #   {"r","s","authenticatorData","clientDataFields"} and "slhHash".
-#   hello answers also carry "pq": the public key or null, "pq_owner": its owner contract's address or null,
+#   hello answers also carry "pq": the public key or null, "pq_scheme": "leansphincs-f", "pq_count", "pq_owner": its owner contract's address or null,
 #   "pq_clear": the clear-signing data it trusts, "pq_chunk", "pq_raw": hex chars and raw bytes per piece,
 #   "pq_review": the review round saved.
 import sys, select, json, time, gc, binascii
@@ -46,9 +53,13 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-12"
+FW = "pqsafe-13"
 ASK_MS = 120000
-SIG = 17088
+SIG = 4660
+SCHEME = "leansphincs-f"
+GOOD = 20000            # signatures this key is good for (SPHINCS- "Light": 8,192 one-time keys)
+SOON = 18000            # from here every signing says so
+LABEL = b"leansphincs-f safe owner 0"   # never the labels of version 12's SLH-DSA key: another key
 # as Safe Signer's: the reader says a chain's name and its coin from these
 CHAINS = {1: "Ethereum", 10: "Optimism", 56: "BNB Chain", 100: "Gnosis", 137: "Polygon", 146: "Sonic", 999: "HyperEVM",
           4663: "Robinhood", 5042: "Arc", 8453: "Base", 9745: "Plasma", 42161: "Arbitrum", 42220: "Celo",
@@ -124,7 +135,8 @@ _poll = None
 key = None          # the public key, 64 hex, or None
 curve = None        # the chip's P-256 key, {"x": "0x..", "y": "0x.."}, or None: with it a Safe's owner needs both
 owner = None        # the owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe.
-                    # With a P-256 key it is the one that needs both keys; without, the SLH-DSA key's alone
+                    # With a P-256 key it is the one that needs both keys; without, the post-quantum key's alone
+count = 0           # how many times this key signed (saved before each signing starts)
 locked = False      # its secret is locked in the chip for good (what was saved when it was locked)
 note = ""
 dirty = True
@@ -140,7 +152,7 @@ def _chip():
 def _unload():
     """The chip's driver out of memory: the reader needs the room for the next transaction. Version 11 kept it
     loaded (14 KB) and the reader then had no room on a real wedgie: "add an owner" came up as the red "can't
-    read this" (Austin, 12-06). Not pqsafe_slh: machine code is never given back."""
+    read this" (Austin, 12-06). Not pqsafe_lsf: machine code is never given back."""
     for m in ("optiga", "trustm", "pqsafe_key"):
         sys.modules.pop(m, None)
     gc.collect()
@@ -202,26 +214,24 @@ def lock_seed():
 
 
 def parts():
-    """SK.seed, SK.prf, PK.seed (16 bytes each) and 16 spare. Two 32-byte derives: a size every Trust M does.
-    A bytearray, so it can be zeroed: whoever asks for it calls done() when finished, whatever happens.
-    One seed makes one key of one set (128f). Never derive a 128s key from these bytes."""
+    """The secret: 32 bytes, one derive (a size every Trust M does). A bytearray, so it can be zeroed: whoever
+    asks for it calls done() when finished, whatever happens. One seed makes one key of one kind."""
     c, slot = _chip()
-    p = bytearray(64)
-    p[0:32] = c.derive(slot, 32, b"slh-dsa safe owner 0 a", method="prf256")
-    p[32:64] = c.derive(slot, 32, b"slh-dsa safe owner 0 b", method="prf256")
+    p = bytearray(32)
+    p[0:32] = c.derive(slot, 32, LABEL, method="prf256")
     return p
 
 
 def done(p, st):
-    """The secret is not needed any more: zeros over it, over the signer's state and the stack it used, and
-    over all free memory. The chip's answers and the driver's copies were plain bytes: they can't be zeroed
-    where they are, so every freed block is taken once (new memory comes zeroed) and let go."""
+    """The secret is not needed any more: zeros over it, over the signer's state, and over all free memory.
+    The chip's answers and the driver's copies were plain bytes: they can't be zeroed where they are, so every
+    freed block is taken once (new memory comes zeroed) and let go."""
     if p:
         for i in range(len(p)):
             p[i] = 0
     if st:
         try:
-            import pqsafe_slh as S
+            import pqsafe_lsf as S
             S.wipe(st)
         except Exception as e:
             print("pqsafe: wipe:", e)
@@ -239,25 +249,61 @@ def done(p, st):
     gc.collect()
 
 
-def public_key():
-    import pqsafe_slh as S
-    p = st = None
+def same_key():
+    """The chip still gives the saved key's secret: its P (the public key's first half) is worked out again."""
+    import pqsafe_lsf as S
+    p = None
     try:
         p = parts()
-        m = memoryview(p)
-        st = bytearray(S.size())
-        root = bytearray(16)
-        S.root(st, 1, m[0:16], m[32:48], root)
-        return binascii.hexlify(bytes(m[32:48]) + root).decode()
+        P = bytearray(16)
+        S.param(p, P)
+        return bool(key) and binascii.hexlify(P).decode() == key[:32]
     finally:
-        m = None
-        done(p, st)
+        done(p, None)
+
+
+def make_key(mid):
+    """The public key, 64 hex (P, the root), and the 1,024 kept nodes saved (n0..n15, 1 KB each). 7 minutes:
+    the tree has 8,192 one-time keys and every one is worked out. The chip must give the same secret twice."""
+    global room
+    import pqsafe_lsf as S
+    p = q = None
+    room = None                         # the bar's block (hold())
+    gc.collect()
+    bar = ui.progress("Making the key", "about 7 minutes")
+    try:
+        p = parts()
+        q = parts()
+        if p != q:
+            return None
+        P = bytearray(16)
+        S.param(p, P)
+        fo = bytearray(176)
+        part = bytearray(1024)
+        m = memoryview(part)
+        for j in range(1024):
+            a = (j & 63) * 16
+            S.kept(P, p, j, m[a:a + 16])
+            S.fold(P, fo, j, m[a:a + 16])
+            if j & 63 == 63:
+                save.store("n%d" % (j >> 6), part)
+                if bar:
+                    bar.to((j + 1) / 1024)
+                print("@making %d" % (j + 1))
+        root = bytearray(16)
+        S.top(P, p, fo, root)
+        return binascii.hexlify(bytes(P) + root).decode()
+    finally:
+        m = bar = None
+        done(p, None)
+        done(q, None)
+        _keep()
 
 
 def find_curve(make=False):
     """The chip's P-256 key: Safe Signer's own (KEY2, its public half kept in the chip, both locked for good:
     pqsafe_key.py is Safe Signer's code). The chip is asked at every start. make: the chip has none, so one is
-    made and locked. A chip whose key is locked by something else has none for us: SLH-DSA alone then.
+    made and locked. A chip whose key is locked by something else has none for us: the post-quantum key alone then.
     Only "Make the key" comes here: its public half is saved, and a start reads the save (find_key), never the
     chip. Loading the chip's driver at every start left the heap in pieces: no room for the signing bar after a
     long transaction (tools/pqchip.mjs, 12-05). A saved key that isn't the chip's signs nothing a Safe takes:
@@ -299,8 +345,9 @@ def webauthn_digest(h):
 def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
-    global key, locked, owner, curve
-    key = save.load("pk", None)
+    global key, locked, owner, curve, count
+    key = save.load("lpk", None)        # not "pk": that was version 12's SLH-DSA key, which this app can't sign for
+    count = save.load("count", 0) if key else 0
     owner = None
     locked = bool(key) and bool(save.load("locked", False))    # for the screen and the page; pq_lock asks the chip
     curve = save.load("curve", None) if key else None
@@ -365,6 +412,8 @@ def draw_home():
         d.center_text("key not locked", 194, RED)
     elif key and owner:
         d.center_text("needs both keys" if curve else "one key: add the chip key", 194, GREY)
+    if key and not note:
+        d.center_text("signed %d of %d" % (count, GOOD), 208, RED if count >= SOON else GREY)
     if note:
         d.center_text(note[:28], 208, RED if note.startswith("!") else GREEN)
     d.center_text("test: small money only", 222, GREY)
@@ -823,6 +872,12 @@ def risks(tx):
         else:
             t.append("all its %s, to" % coin(tx))
         g.append(t + (_rows(tx["refundReceiver"]) if tx["refundReceiver"] != z else ["whoever runs it."]))
+    if count >= GOOD:                   # the key's one-time keys are used more than they should be
+        lv = 2
+        g.append(["This key has signed", "%d times: more than the" % count, "%d it is good for." % GOOD, "Move to a new key."])
+    elif count >= SOON:
+        lv = lv or 1
+        g.append(["This key has signed", "%d times. It is good" % count, "for %d. Move to a new" % GOOD, "key soon."])
     if tx["chainId"] not in CHAINS:
         lv = lv or 1
         g.append(["A chain this app doesn't", "know:"] + _rows(str(tx["chainId"])))
@@ -923,7 +978,6 @@ def on_sign(mid, t):
         _keep()
         W.send({"id": mid, "type": "refused", "safeTxHash": hx_})
         return
-    clear_buf = None                    # signing wants the heap; _keep takes them again after
     tx = None
     gc.collect()
     cv = None
@@ -937,7 +991,7 @@ def on_sign(mid, t):
             cr, cs = _curve_sign(dg)
             cv = {"r": "0x%064x" % cr, "s": "0x%064x" % cs, "authenticatorData": hx(auth), "clientDataFields": FIELDS}
             from pqsafe_keccak import keccak256
-            # the SLH-DSA key signs the hash tied to the chain and the owner contract (BothSigner.slhHash)
+            # the post-quantum key signs the hash tied to the chain and the owner contract (BothSigner.slhHash)
             h = keccak256(BOTH_DOMAIN + word(chain) + aword(owner) + h)
         except BaseException:
             _unload()
@@ -945,84 +999,106 @@ def on_sign(mid, t):
             raise
         auth = dg = keccak256 = cr = cs = None
         _unload()
-    room = None
+    # The signer's state (5.7 KB, the whole signature in it) lives in room, the 9 KB block kept from the start: a
+    # real heap has no other block that big after a transaction is read, and none for the bar's 9 KB beside it
+    # (tools/pqreal.mjs, 12-07: three tries). So no bar is kept: the bar is drawn empty and the line under it
+    # says the part. clear_buf goes back for the small things signing needs.
+    import pqsafe_lsf as S
+    import loader
+    clear_buf = None
     gc.collect()
-    bar = ui.progress("Signing", "starting")
-    import pqsafe_slh as S
-    gc.collect()
-    p = st = m = part = None
+    p = sig = part = None
+    hold()                              # room again, if it was lent or used for a long transaction
+    st = room if room and len(room) >= S.size() else bytearray(S.size())
+    ui.progress("Signing", "starting", False)
     try:
+        _count()                        # first, and saved: a signing that breaks half way is still counted
         p = parts()
-        m = memoryview(p)
-        st = bytearray(S.size())
-        root = bytearray(16)
-        r = bytearray(16)
-        part = bytearray(704)          # the biggest piece of either set: a fault can't make the signer write past it
-
-        def out(b):
-            for i in range(0, len(b), 512):
-                print('@sig "%s"' % binascii.hexlify(b[i:i + 512]).decode())
-        S.root(st, 1, m[0:16], m[32:48], root)
-        if binascii.hexlify(bytes(m[32:48]) + root).decode() != key:
+        part = bytearray(16)
+        kb = binascii.unhexlify(key)
+        S.param(p, part)
+        if part != kb[:16]:
             note = "! the chip's key changed"
             W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: its seed was rewritten"})
             return
-        S.begin_hash(st, m[0:16], m[16:32], m[32:48], root, h, r)     # 128f over 00 00 || the 32-byte hash, set in C
-        out(r)
-        for i in range(33):
-            out(memoryview(part)[:S.fors(st, i, part)])
-        for i in range(22):
-            if bar:
-                import loader
-                loader.what("part %d of 23" % (i + 2))
-                bar.to((i + 1) / 23)
-            S.layer(st, part)
-            out(memoryview(part)[:608])
-    except ValueError as e:             # the signer checks every part twice before it leaves (wedgie-pq slh.c):
-        if str(e) != "fault":           # a difference is a fault (a glitch, a bad bit). That part was never sent,
-            raise                       # and what was sent before it is no signature
-        note = "! fault: not signed"
-        W.send({"id": mid, "type": "error", "error": "the wedgie found a fault while signing and stopped: nothing was signed. Try again."})
-        return
+        S.begin(st, p, kb[:16], kb[16:], h)
+        while not S.grind(st, 500):
+            pass
+        for i in range(20):
+            S.fors(st)
+            loader.what("part %d of 23" % (i + 1))
+        S.wots(st)
+        S.block(st)
+        loader.what("part 22 of 23")
+        for i in range(16):             # the saved nodes, in order. The signer checks they are this key's
+            part = save.load("n%d" % i, None)
+            if not isinstance(part, bytes) or len(part) != 1024:
+                raise ValueError("the kept nodes are not this key's")
+            S.feed(st, part)
+            part = None
+            gc.collect()
+        S.finish(st, st)                # checked as the contract checks it. Not good: nothing leaves.
+        sig = memoryview(st)            # in place: the signature is now the state's first 4,660 bytes
+        for i in range(0, SIG, 512):
+            print('@sig "%s"' % binascii.hexlify(sig[i:min(i + 512, SIG)]).decode())
+    except ValueError as e:
+        print("pqsafe: sign:", e)
+        if str(e) == "fault":           # a glitch, a bad bit: the signature didn't check. No byte of it was sent
+            note = "! fault: not signed"
+            W.send({"id": mid, "type": "error", "error": "the wedgie found a fault while signing and stopped: nothing was signed. Try again."})
+            return
+        if "kept nodes" in str(e):
+            note = "! key data damaged"
+            W.send({"id": mid, "type": "error", "error": "the key's saved tree (/saves/pqsafe/n0..n15) is missing or damaged: nothing was signed"})
+            return
+        raise
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
-        m = S = None
-        if part:                        # a part that never left (a fault, a break): not kept
-            for i in range(len(part)):
-                part[i] = 0
+        S = None
+        sig = part = None
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
-        bar = None                      # its 9 KB block back first: _keep's blocks then go where they were. With
-        _keep()                         # the bar still held they went elsewhere, and the next signing had no bar
+        p = st = None
+        _keep()
     note = "signed"
-    m = {"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG}
+    m = {"id": mid, "type": "pq_sig", "safeTxHash": hx_, "pk": key, "bytes": SIG, "count": count}
     if cv:
         m["curve"] = cv
         m["slhHash"] = hx(h)
     W.send(m)
 
 
+def _count():
+    global count
+    count += 1
+    save.store("count", count)
+
+
 def on_make(mid):
-    global key, note
+    global key, note, count
     if not key:
         have = seeded()
-        if not ask("Make a new key?", ["It writes a new secret", "into the secure chip and", "locks it there for good."] if not have else ["From a secret that is", "already in the secure chip.", "It gets locked for good.", "", "Not put there by you? It", "may be known. Press no."], "make it"):
+        # ours: this app put the secret there (version 12's key, or a "Make the key" that was cut short)
+        ours = have and (save.load("mine", False) or (save.load("pk", None) and save.load("locked", False)))
+        if not ask("Make a new key?", ["It takes 7 minutes.", "Keep the wedgie plugged in."] + (["", "From this wedgie's own", "secret, locked in the chip."] if ours else ["", "It writes a new secret", "into the secure chip and", "locks it there for good."] if not have else ["", "From a secret that is", "already in the secure chip.", "Not put there by you? It", "may be known. Press no."]), "make it"):
             W.send({"id": mid, "type": "refused"})
             return
         ui.progress("Making the key", "", False)
         if not have:
             make_seed()
-        k = public_key()
-        if public_key() != k:           # the chip must give the same key every time, before anything is kept
+            save.store("mine", True)
+        lock_seed()                     # before the 7 minutes: nothing can ever replace or erase it
+        k = make_key(mid)
+        if not k:
             note = "! no key: the chip"
             W.send({"id": mid, "type": "error", "error": "the chip gave two different keys: no key was made"})
             return
+        count = 0
+        save.store("count", 0)
+        save.store("lpk", k)            # last: a saved key always has its nodes
         key = k
-        save.store("pk", key)
-        note = "key made"
-        lock_seed()                     # so nothing can ever replace or erase it
         _locked(True)
         note = "key made, locked"
-        if public_key() != key:
+        if not same_key():
             note = "! locked, key changed"
             W.send({"id": mid, "type": "error", "error": "locked, but the chip now gives another key: don't use this key"})
             return
@@ -1042,7 +1118,7 @@ def on_make(mid):
         except Exception as e:
             sys.print_exception(e)
             err = "the chip key: %s" % e
-    m = {"id": mid, "type": "pq_key", "pk": key, "locked": locked, "curve": curve}
+    m = {"id": mid, "type": "pq_key", "pk": key, "scheme": SCHEME, "count": count, "locked": locked, "curve": curve}
     if err:
         m["curve_error"] = err
     W.send(m)
@@ -1062,7 +1138,7 @@ def on_lock(mid):
         W.send({"id": mid, "type": "error", "error": "no key yet"})
         return
     ui.progress("Asking the chip", "", False)
-    if public_key() != key:             # before anything else: never "locked" for a key the chip doesn't hold
+    if not same_key():                  # before anything else: never "locked" for a key the chip doesn't hold
         W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: not locked"})
         return
     if not is_locked():
@@ -1071,7 +1147,7 @@ def on_lock(mid):
             return
         ui.progress("Locking the key", "", False)
         lock_seed()
-        if public_key() != key:
+        if not same_key():
             note = "! locked, key changed"
             W.send({"id": mid, "type": "error", "error": "locked, but the chip now gives another key"})
             return
@@ -1086,7 +1162,7 @@ def handle(m):
     global dirty
     mid, t = m.get("id"), m.get("type")
     if t == "pq_key":
-        W.send({"id": mid, "type": "pq_key", "pk": key, "app": FW, "locked": locked, "curve": curve})
+        W.send({"id": mid, "type": "pq_key", "pk": key, "scheme": SCHEME, "count": count, "app": FW, "locked": locked, "curve": curve})
     elif t == "pq_lock":
         try:
             on_lock(mid)
@@ -1113,7 +1189,7 @@ def handle(m):
         finally:
             _unclear()
     elif t == "hello":
-        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
+        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
                        pq_clear=clear_tag(),
                        pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
@@ -1142,9 +1218,17 @@ def pump():
     if line is False:
         W.send({"type": "error", "error": "line too long"})
     elif line and line.strip():
-        try:
-            m = json.loads(line)
-        except Exception:
+        m = None
+        for left in (1, 0):             # no memory to take a long line apart (a bundle's piece): once more, with
+            try:                        # a kept block given back (tools/pqreal.mjs, 12-07: a USDC send read red)
+                m = json.loads(line)
+                break
+            except MemoryError:
+                print("pqsafe: a long line, no room: a kept block back, once more")
+                _lend()
+            except Exception:
+                break
+        if m is None:
             line = None
             gc.collect()
             W.send({"type": "error", "error": "bad json"})
@@ -1185,8 +1269,8 @@ def _names():
 
 def run():
     global d, keys, _poll, dirty, note
-    try:                                # the signer: 7.5 KB of machine code in one block, never given back.
-        import pqsafe_slh               # Taken now, while the heap is whole: at the first signing it found no
+    try:                                # the signer: 11 KB of machine code in one block, never given back.
+        import pqsafe_lsf               # Taken now, while the heap is whole: at the first signing it found no
     except MemoryError:                 # block that big after the second key was made (Austin, 12-05:
         pass                            # "MemoryError: allocating 7572 bytes" on a real wedgie)
     _names()
@@ -1200,7 +1284,7 @@ def run():
     except Exception as e:              # no chip answered, or it said no: no key
         print("pqsafe: no key:", e)
     find_owner()
-    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
+    W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
                        pq_clear=clear_tag(),
                    pq_review=review_round()))
     while True:
