@@ -1000,9 +1000,10 @@ def on_sign(mid, t):
         auth = dg = keccak256 = cr = cs = None
         _unload()
     # The signer's state (5.7 KB, the whole signature in it) lives in room, the 9 KB block kept from the start: a
-    # real heap has no other block that big after a transaction is read, and none for the bar's 9 KB beside it
-    # (tools/pqreal.mjs, 12-07: three tries). So no bar is kept: the bar is drawn empty and the line under it
-    # says the part. clear_buf goes back for the small things signing needs.
+    # real heap has no other block that big after a transaction is read. clear_buf goes back: its 6.6 KB is where
+    # the bar's 3 KB lands (firmware 0.3.92). Before 0.3.92 the bar took 9 KB in one block and no heap had it
+    # (tools/pqreal.mjs, 12-07 and 12-08: 35 KB free, the biggest piece 6.7 KB): there the bar stays empty and
+    # the line under it says the part.
     import pqsafe_lsf as S
     import loader
     clear_buf = None
@@ -1010,7 +1011,10 @@ def on_sign(mid, t):
     p = sig = part = None
     hold()                              # room again, if it was lent or used for a long transaction
     st = room if room and len(room) >= S.size() else bytearray(S.size())
-    ui.progress("Signing", "starting", False)
+    # A saved node is read into the end of the same block, never a new one: save.load made 1.3 KB for each,
+    # and half the signings found no piece that big once the bar was up (tools/pqreal.mjs, 12-08).
+    node = memoryview(st)[S.size():S.size() + 1024] if len(st) >= S.size() + 1024 else bytearray(1024)
+    bar = ui.progress("Signing")
     try:
         _count()                        # first, and saved: a signing that breaks half way is still counted
         p = parts()
@@ -1026,17 +1030,26 @@ def on_sign(mid, t):
             pass
         for i in range(20):
             S.fors(st)
-            loader.what("part %d of 23" % (i + 1))
+            if bar:
+                bar.to((i + 1) / 23)
+            else:
+                loader.what("part %d of 23" % (i + 1))
         S.wots(st)
         S.block(st)
-        loader.what("part 22 of 23")
+        if bar:
+            bar.to(22 / 23)
+        else:
+            loader.what("part 22 of 23")
+        gc.collect()
         for i in range(16):             # the saved nodes, in order. The signer checks they are this key's
-            part = save.load("n%d" % i, None)
-            if not isinstance(part, bytes) or len(part) != 1024:
+            try:
+                with open("%s/%s/n%d.bin" % (save.ROOT, save.game, i), "rb") as f:
+                    if f.readinto(node) != 1024 or f.read(1):
+                        raise ValueError("the kept nodes are not this key's")
+            except OSError:
                 raise ValueError("the kept nodes are not this key's")
-            S.feed(st, part)
-            part = None
-            gc.collect()
+            S.feed(st, node)
+        gc.collect()
         S.finish(st, st)                # checked as the contract checks it. Not good: nothing leaves.
         sig = memoryview(st)            # in place: the signature is now the state's first 4,660 bytes
         for i in range(0, SIG, 512):
@@ -1054,7 +1067,7 @@ def on_sign(mid, t):
         raise
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
         S = None
-        sig = part = None
+        sig = part = bar = node = None
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
         p = st = None
@@ -1194,7 +1207,11 @@ def handle(m):
                        pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
         import slot
-        slot.handle(m)
+        _lend()                         # the slot's answer can be one long line (a firmware update's check of its
+        try:                            # files: 2.4 KB), and with the signer loaded no piece of heap was that long
+            slot.handle(m)              # (tools/chipprobe.mjs, 12-08). A kept block goes back for it
+        finally:
+            _keep()
         dirty = True
 
 
