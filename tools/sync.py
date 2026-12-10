@@ -27,3 +27,5 @@ import mpy_cross
 for m in MPY:
     subprocess.run([mpy_cross.mpy_cross, "-s", m + ".py", "-o", os.path.join(HERE, m + ".mpy"), os.path.join(HERE, m + ".py")], check=True)
 print("from wedgie-safe", sha)
+# a reader that asks the app for a name it doesn't have (audit 12-10, A1: "signer") stops here
+sys.exit(subprocess.run([sys.executable, os.path.join(HERE, "tools", "test_copies.py")]).returncode)

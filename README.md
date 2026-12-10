@@ -80,6 +80,9 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
   `uv run --with mpy-cross==1.29.0.post2 python3 tools/sync.py`, bump the version, ship. (An app reads only the
   clear-signing data of the tag in its `pqsafe_roots.py`; wedgie.dev keeps old tags.)
 - `python3 tools/test_ask.py`: every question fits its screen. Run it before a release.
+- `python3 tools/test_copies.py`: the copies here match where they come from (the reader's names, the signer's
+  `.mpy`, the contract code and addresses; wedgie-pq and wedgie-dev beside this repo). `tools/sync.py` runs it. Run it
+  before a release. `python3 tools/test_owner.py`: a new owner is found, alone or in a batch.
 - The `.mpy` files are what the wedgie runs; `tools/sync.py` builds them from the `.py` beside each.
 - `pqsafe_lsp.mpy`: leanSPHINCS signing, machine code for the RP2040. Built from
   [`mp/lsp/lsp.c`](https://github.com/clawdbotatg/wedgie-pq/blob/master/mp/lsp/lsp.c) (the steps are in that repo's
