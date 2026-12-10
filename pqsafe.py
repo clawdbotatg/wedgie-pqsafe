@@ -1,14 +1,16 @@
-# PQ Safe Signer: signs Safe transactions with a post-quantum key: leanSphincs-f, from SPHINCS-
-# (github.com/nconsigny/SPHINCS-, by Nicolas Consigny). Hashes only (keccak). Checked on chain by their verifier,
-# byte for byte. A test: small money only. The page: wedgie.dev/pqsafe. The contracts and the signer's C source:
-# github.com/clawdbotatg/wedgie-pq (mp/lsf).
+# PQ Safe Signer: signs Safe transactions with a post-quantum key: leanSPHINCS, the Ethereum Foundation's
+# (github.com/ethereum/lean-sphincs). Hashes only (keccak). Checked on chain by their verifier, byte for byte.
+# A test: small money only. The page: wedgie.dev/pqsafe. The contracts and the signer's C source:
+# github.com/clawdbotatg/wedgie-pq (mp/lsp).
 #
 # The key: 32 bytes the secure chip (Trust M) derives from a seed in its data slot 9. The seed never leaves
 # the chip and is locked there for good. The derived key is in this wedgie's memory while it signs, then wiped
-# (done()). Saved (/saves/pqsafe): the public key (lpk), 1,024 nodes of its tree (n0..n15, 16 KB, nothing secret:
-# signing is 8 seconds with them, 7 minutes without), and how many times it signed (count).
-# The key is good for 20,000 signatures (SPHINCS-'s "Light" tier). The count is on the home screen. Past 18,000
-# every signing warns; past 20,000 the warning is red. It warns, it never refuses.
+# (done()). Saved (/saves/pqsafe): the public key (spk), 1,024 leaves of its top tree (t.bin, 18 KB, nothing
+# secret: signing takes 40 seconds with them, 2 minutes more without), and how many times it signed (signed).
+# Never version 13's names (lpk, n0..n15, count): its key's files stay as they are, so version 13 can still sign
+# for an old Safe that was not emptied.
+# The key is good for 340,000 signatures (their "standard users" profile, proven). The count is on the home
+# screen. Past 300,000 every signing warns; past 340,000 the warning is red. It warns, it never refuses.
 # A signature is checked on the wedgie, the way the contract checks it, before any byte of it leaves.
 #
 # Its questions are black, not white, so they can't be taken for Safe Signer's.
@@ -20,9 +22,9 @@
 # delegatecall, an unlimited approval, a gas refund): hold green 6 seconds. Nothing is ever under the buttons.
 #
 # USB (one JSON line each way; everything else goes to the slot, so hello/shot/jobs still work):
-#   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<64 hex: P, the root>","count":n} (pk null: no key yet)
+#   {"id":1,"type":"pq_key"} -> {"id":1,"type":"pq_key","pk":"<72 hex: P, the root>","count":n} (pk null: no key yet)
 #   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, locks it for good, works the key out
-#     (7 minutes; lines '@making <n>' on the way, n of 1024), then pq_key ("locked": true).
+#     (3 minutes; lines '@making <n>' on the way, n of 1024), then pq_key ("locked": true).
 #     Or {"type":"refused"}.
 #   {"id":3,"type":"pq_lock"} -> a key from before version 6: asks (hold 3 s), locks its secret in the chip for
 #     good -> {"type":"pq_lock","locked":true}. Already locked: the same answer, no question.
@@ -34,16 +36,16 @@
 #     a signed clear-review round (Safe Signer's safe_review).
 #   {"id":3,"type":"pq_sign","tx":{"chainId":1,"safe":"0x..","to":"0x..","value":"1000","data":"0x","operation":0,
 #     "safeTxGas":"0","baseGas":"0","gasPrice":"0","gasToken":"0x..","refundReceiver":"0x..","nonce":0}}
-#   -> on a real green press: lines '@sig "<hex>"' (the 4,660-byte signature, in order), then
-#      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":4660,"count":n}
+#   -> on a real green press: lines '@sig "<hex>"' (the 5,646-byte signature, in order), then
+#      {"id":3,"type":"pq_sig","safeTxHash":"0x..","pk":"..","bytes":5646,"count":n}
 #   -> {"id":3,"type":"refused"} (red, or no answer in 2 minutes) or {"type":"error","error":".."}
 #   Both keys (version 8): the chip's P-256 key (Safe Signer's own: KEY2, locked for good) signs too, and a Safe
 #   whose owner is wedgie-pq's BothSigner needs both. pq_key, pq_make and hello carry "curve": {"x","y"} or null.
 #   pq_make makes the P-256 key too when the chip has none (it asks). A pq_sign with "both": true signs with
 #   both: the P-256 key signs the Safe tx hash as a WebAuthn message (as Safe Signer does), the post-quantum key
-#   signs keccak256(DOMAIN, chainId, the owner contract, the Safe tx hash). The pq_sig then carries "curve":
+#   signs keccak256(DOMAIN, chainId, the owner contract, the Safe tx hash) and four zero bytes (LeanKey.sol). The pq_sig then carries "curve":
 #   {"r","s","authenticatorData","clientDataFields"} and "slhHash".
-#   hello answers also carry "pq": the public key or null, "pq_scheme": "leansphincs-f", "pq_count", "pq_owner": its owner contract's address or null,
+#   hello answers also carry "pq": the public key or null, "pq_scheme": "leansphincs", "pq_count", "pq_owner": its owner contract's address or null,
 #   "pq_clear": the clear-signing data it trusts, "pq_chunk", "pq_raw": hex chars and raw bytes per piece,
 #   "pq_review": the review round saved.
 import sys, select, json, time, gc, binascii
@@ -53,13 +55,14 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-13"
+FW = "pqsafe-14"
 ASK_MS = 120000
-SIG = 4660
-SCHEME = "leansphincs-f"
-GOOD = 20000            # signatures this key is good for (SPHINCS- "Light": 8,192 one-time keys)
-SOON = 18000            # from here every signing says so
-LABEL = b"leansphincs-f safe owner 0"   # never the labels of version 12's SLH-DSA key: another key
+SIG = 5646
+SCHEME = "leansphincs"
+GOOD = 340000           # signatures this key is good for (leanSPHINCS, standard users: proven in Lean)
+SOON = 300000           # from here every signing says so
+LABEL = b"leansphincs safe owner 0"     # never the labels of version 12's or 13's keys: another key
+PAD = bytes(4)          # the key signs 36 bytes: the hash, then these (wedgie-pq LeanKey.sol)
 # as Safe Signer's: the reader says a chain's name and its coin from these
 CHAINS = {1: "Ethereum", 10: "Optimism", 56: "BNB Chain", 100: "Gnosis", 137: "Polygon", 146: "Sonic", 999: "HyperEVM",
           4663: "Robinhood", 5042: "Arc", 8453: "Base", 9745: "Plasma", 42161: "Arbitrum", 42220: "Celo",
@@ -71,7 +74,9 @@ SAFE_TX = binascii.unhexlify("bb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad
 BOTH_DOMAIN = binascii.unhexlify("1cc5aff5f16cbaebd16e1a5896134bf4a78dd2f0b7c8a9b9560e9eeef201c686")   # keccak256("wedgie-pq BothSigner v1")
 RP_ID = b"wedgie.dev"   # the P-256 half is a WebAuthn message, as Safe Signer's
 FIELDS = '"origin":"https://wedgie.dev"'
-CHUNK = 2000            # hex chars per piece
+CHUNK = 500             # hex chars per piece. Was 2000: the firmware's line reader copies a whole line, and after
+                        # a signing no heap had 2 KB in one piece for it: the app died reading the next bundle
+                        # (tools/pqreal.mjs, 12-09). A 560-byte line fits where that one did not.
 RAW = 4096              # bytes per raw piece
 MAX_DATA = 8000         # bytes of tx data
 LINE_DATA = 4096        # bytes of it a pq_sign line may carry itself
@@ -132,7 +137,7 @@ def hx(b):
 d = None
 keys = None
 _poll = None
-key = None          # the public key, 64 hex, or None
+key = None          # the public key, 72 hex, or None
 curve = None        # the chip's P-256 key, {"x": "0x..", "y": "0x.."}, or None: with it a Safe's owner needs both
 owner = None        # the owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe.
                     # With a P-256 key it is the one that needs both keys; without, the post-quantum key's alone
@@ -152,7 +157,7 @@ def _chip():
 def _unload():
     """The chip's driver out of memory: the reader needs the room for the next transaction. Version 11 kept it
     loaded (14 KB) and the reader then had no room on a real wedgie: "add an owner" came up as the red "can't
-    read this" (Austin, 12-06). Not pqsafe_lsf: machine code is never given back."""
+    read this" (Austin, 12-06). Not pqsafe_lsp: machine code is never given back."""
     for m in ("optiga", "trustm", "pqsafe_key"):
         sys.modules.pop(m, None)
     gc.collect()
@@ -231,7 +236,7 @@ def done(p, st):
             p[i] = 0
     if st:
         try:
-            import pqsafe_lsf as S
+            import pqsafe_lsp as S
             S.wipe(st)
         except Exception as e:
             print("pqsafe: wipe:", e)
@@ -251,50 +256,108 @@ def done(p, st):
 
 def same_key():
     """The chip still gives the saved key's secret: its P (the public key's first half) is worked out again."""
-    import pqsafe_lsf as S
+    import pqsafe_lsp as S
     p = None
     try:
         p = parts()
-        P = bytearray(16)
+        P = bytearray(18)
         S.param(p, P)
-        return bool(key) and binascii.hexlify(P).decode() == key[:32]
+        return bool(key) and binascii.hexlify(P).decode() == key[:36]
     finally:
         done(p, None)
 
 
-def make_key(mid):
-    """The public key, 64 hex (P, the root), and the 1,024 kept nodes saved (n0..n15, 1 KB each). 7 minutes:
-    the tree has 8,192 one-time keys and every one is worked out. The chip must give the same secret twice."""
-    global room
-    import pqsafe_lsf as S
-    p = q = None
-    room = None                         # the bar's block (hold())
+def _tree():
+    return "%s/%s/t.bin" % (save.ROOT, save.game)
+
+
+def _sign_once(S, st, p, kb, msg, node, f, bar, a, b):
+    """One whole signature of msg (36 bytes), left in st's first 5,646 bytes. The bar goes from a to b.
+    f: the saved leaves (t.bin), open. Opened once, before the signing: an open takes 1.1 KB in one piece,
+    and a heap in the middle of a signing did not always have it (tools/pqreal.mjs, 12-09).
+    ValueError "fault": it did not check. ValueError "...kept leaves...": the saved tree is not this key's."""
+    import loader
+    S.begin(st, p, kb[:18], kb[18:], msg)
+    while not S.grind(st, 500):
+        pass
+    for i in range(35):                 # 16 trees, 18 steps of the two lower layers, the top layer; then the leaves
+        if i < 16:
+            S.fors(st)
+        elif i < 34:
+            S.low(st)
+        else:
+            S.top(st)
+        if bar:
+            bar.to(a + (b - a) * (i + 1) / 36)
+        else:
+            loader.what("part %d of 36" % (i + 1))
     gc.collect()
-    bar = ui.progress("Making the key", "about 7 minutes")
+    f.seek(0)
+    for i in range(16):                 # the saved leaves, in order. The signer checks they are this key's
+        if f.readinto(node) != 1152:
+            raise ValueError("the kept leaves are not this key's")
+        S.feed(st, node)
+    gc.collect()
+    S.finish(st, st)                    # checked as the contract checks it. Not good: ValueError "fault"
+    if bar:
+        bar.to(b)
+
+
+def make_key(mid):
+    """The public key, 72 hex (P, the root), and the 1,024 kept leaves saved (t.bin, 18,432 bytes). 3 minutes:
+    every one of the 1,024 one-time keys is worked out. The chip must give the same secret twice."""
+    global room
+    import pqsafe_lsp as S
+    p = q = f = None
+    hold()                              # room (9 KB, held from the start) is the test signature's state: after
+    st = room if room and len(room) >= S.size() + 1152 else None    # two minutes of work no heap had 7.5 KB
+    gc.collect()                        # in one piece for it (tools/pqreal.mjs, 12-09)
+    bar = ui.progress("Making the key", "about 3 minutes")
     try:
         p = parts()
         q = parts()
         if p != q:
             return None
-        P = bytearray(16)
+        P = bytearray(18)
         S.param(p, P)
-        fo = bytearray(176)
-        part = bytearray(1024)
+        fo = bytearray(198)
+        part = bytearray(1152)
         m = memoryview(part)
+        save.store("t", b"")            # the folder, and an empty t.bin: the leaves are added to it, 64 at a time
+        f = open(_tree(), "r+b")
         for j in range(1024):
-            a = (j & 63) * 16
-            S.kept(P, p, j, m[a:a + 16])
-            S.fold(P, fo, j, m[a:a + 16])
+            a = (j & 63) * 18
+            S.kept(P, p, j, m[a:a + 18])
+            S.fold(P, fo, j, m[a:a + 18])
             if j & 63 == 63:
-                save.store("n%d" % (j >> 6), part)
+                f.write(part)
+                f.flush()
                 if bar:
-                    bar.to((j + 1) / 1024)
+                    bar.to((j + 1) / 1200)
                 print("@making %d" % (j + 1))
-        root = bytearray(16)
-        S.top(P, p, fo, root)
+        root = bytearray(18)
+        S.root(P, p, fo, root)
+        # The new key signs once and the signature is checked, before anyone sees its address: a wrong root or
+        # a wrong saved leaf (a fault, a bad write) would lock a Safe's money for good (review, 12-09). The
+        # message ends in "test": no contract takes it (they all check a hash followed by four zero bytes).
+        fo = m = part = None
+        gc.collect()
+        if st is None:
+            st = bytearray(S.size() + 1152)
+        try:
+            _sign_once(S, st, p, bytes(P) + root, bytes(32) + b"test", memoryview(st)[S.size():S.size() + 1152], f, bar, 1024 / 1200, 1)
+        except ValueError as e:
+            print("pqsafe: key test:", e)
+            return None
+        finally:
+            S.wipe(st)
+            st = None
         return binascii.hexlify(bytes(P) + root).decode()
     finally:
         m = bar = None
+        if f:
+            f.close()
+        f = None
         done(p, None)
         done(q, None)
         _keep()
@@ -346,8 +409,8 @@ def find_key():
     """The saved public key. A secret already in the chip with no key saved is never taken up here: only
     "Make the key" does that, after its question says the secret was there already (audit 11-30, F7)."""
     global key, locked, owner, curve, count
-    key = save.load("lpk", None)        # not "pk": that was version 12's SLH-DSA key, which this app can't sign for
-    count = save.load("count", 0) if key else 0
+    key = save.load("spk", None)        # not "pk" or "lpk": version 12's and 13's keys, which this app can't sign for
+    count = save.load("signed", 0) if key else 0
     owner = None
     locked = bool(key) and bool(save.load("locked", False))    # for the screen and the page; pq_lock asks the chip
     curve = save.load("curve", None) if key else None
@@ -401,8 +464,8 @@ def draw_home():
             d.center_text(owner[i * 14:i * 14 + 14], 130 + i * 20, WHITE, 2)
     elif key:
         d.center_text("key", 84, GREY)
-        d.center_text(key[:16], 100, WHITE)
-        d.center_text(key[16:32], 114, WHITE)
+        d.center_text(key[:18], 100, WHITE)
+        d.center_text(key[18:36], 114, WHITE)
         d.center_text("wedgie.dev/pqsafe", 150, GREY)
     else:
         d.center_text("No key yet", 92, WHITE, 2)
@@ -999,75 +1062,70 @@ def on_sign(mid, t):
             raise
         auth = dg = keccak256 = cr = cs = None
         _unload()
-    # The signer's state (5.7 KB, the whole signature in it) lives in room, the 9 KB block kept from the start: a
+    # The signer's state (6.3 KB, the whole signature in it) lives in room, the 9 KB block kept from the start: a
     # real heap has no other block that big after a transaction is read. clear_buf goes back: its 6.6 KB is where
     # the bar's 3 KB lands (firmware 0.3.92). Before 0.3.92 the bar took 9 KB in one block and no heap had it
     # (tools/pqreal.mjs, 12-07 and 12-08: 35 KB free, the biggest piece 6.7 KB): there the bar stays empty and
     # the line under it says the part.
-    import pqsafe_lsf as S
+    import pqsafe_lsp as S
     import loader
+    import hashlib
     clear_buf = None
     gc.collect()
     p = sig = part = None
     hold()                              # room again, if it was lent or used for a long transaction
     st = room if room and len(room) >= S.size() else bytearray(S.size())
-    # A saved node is read into the end of the same block, never a new one: save.load made 1.3 KB for each,
+    # Saved leaves are read into the end of the same block, never a new one: save.load made 1.3 KB for each,
     # and half the signings found no piece that big once the bar was up (tools/pqreal.mjs, 12-08).
-    node = memoryview(st)[S.size():S.size() + 1024] if len(st) >= S.size() + 1024 else bytearray(1024)
+    node = memoryview(st)[S.size():S.size() + 1152] if len(st) >= S.size() + 1152 else bytearray(1152)
     bar = ui.progress("Signing")
+    f = None
     try:
+        try:
+            f = open(_tree(), "rb")     # once, now: see _sign_once
+        except OSError:
+            raise ValueError("the kept leaves are not this key's")
         _count()                        # first, and saved: a signing that breaks half way is still counted
         p = parts()
-        part = bytearray(16)
+        part = bytearray(18)
         kb = binascii.unhexlify(key)
         S.param(p, part)
-        if part != kb[:16]:
+        if part != kb[:18]:
             note = "! the chip's key changed"
             W.send({"id": mid, "type": "error", "error": "the chip's key is not the saved one: its seed was rewritten"})
             return
-        S.begin(st, p, kb[:16], kb[16:], h)
-        while not S.grind(st, 500):
-            pass
-        for i in range(20):
-            S.fors(st)
-            if bar:
-                bar.to((i + 1) / 23)
-            else:
-                loader.what("part %d of 23" % (i + 1))
-        S.wots(st)
-        S.block(st)
-        if bar:
-            bar.to(22 / 23)
-        else:
-            loader.what("part 22 of 23")
-        gc.collect()
-        for i in range(16):             # the saved nodes, in order. The signer checks they are this key's
-            try:
-                with open("%s/%s/n%d.bin" % (save.ROOT, save.game, i), "rb") as f:
-                    if f.readinto(node) != 1024 or f.read(1):
-                        raise ValueError("the kept nodes are not this key's")
-            except OSError:
-                raise ValueError("the kept nodes are not this key's")
-            S.feed(st, node)
-        gc.collect()
-        S.finish(st, st)                # checked as the contract checks it. Not good: nothing leaves.
-        sig = memoryview(st)            # in place: the signature is now the state's first 4,660 bytes
-        for i in range(0, SIG, 512):
-            print('@sig "%s"' % binascii.hexlify(sig[i:min(i + 512, SIG)]).decode())
+        # Signed twice, and both must be the same bytes. One signature that checks is not enough: a fault
+        # in a tree off the signed path changes a root and its proof together, the signature still checks,
+        # and a one-time key has signed a wrong value. Seen signing two values, it can be forged (review,
+        # 12-09: 353 of 400 one-bit faults got through one check). The same message always gives the same
+        # bytes, so a fault shows as a difference. Costs the time twice.
+        _sign_once(S, st, p, kb, h + PAD, node, f, bar, 0, 0.5)
+        first = hashlib.sha256(memoryview(st)[:SIG]).digest()
+        _sign_once(S, st, p, kb, h + PAD, node, f, bar, 0.5, 1)
+        if hashlib.sha256(memoryview(st)[:SIG]).digest() != first:
+            raise ValueError("fault")
+        f.close()                       # the file's 1.1 KB and the bar's 3 KB back first: a line of the
+        f = bar = first = None          # signature takes 0.5 KB three times, and a heap had no such piece
+        gc.collect()                    # (tools/pqreal.mjs, 12-09: "allocating 1048 bytes")
+        sig = memoryview(st)            # in place: the signature is now the state's first 5,646 bytes
+        for i in range(0, SIG, 256):
+            print('@sig "%s"' % binascii.hexlify(sig[i:min(i + 256, SIG)]).decode())
     except ValueError as e:
         print("pqsafe: sign:", e)
         if str(e) == "fault":           # a glitch, a bad bit: the signature didn't check. No byte of it was sent
             note = "! fault: not signed"
             W.send({"id": mid, "type": "error", "error": "the wedgie found a fault while signing and stopped: nothing was signed. Try again."})
             return
-        if "kept nodes" in str(e):
+        if "kept leaves" in str(e):
             note = "! key data damaged"
-            W.send({"id": mid, "type": "error", "error": "the key's saved tree (/saves/pqsafe/n0..n15) is missing or damaged: nothing was signed"})
+            W.send({"id": mid, "type": "error", "error": "the key's saved tree (/saves/pqsafe/t.bin) is missing or damaged: nothing was signed"})
             return
         raise
     finally:                            # signed, refused by the chip, or broke: the secret is wiped
         S = None
-        sig = part = bar = node = None
+        if f:
+            f.close()
+        f = sig = part = bar = node = None
         _unload()                       # the driver first: what it held is then free memory, and done() takes it all
         done(p, st)
         p = st = None
@@ -1083,7 +1141,7 @@ def on_sign(mid, t):
 def _count():
     global count
     count += 1
-    save.store("count", count)
+    save.store("signed", count)
 
 
 def on_make(mid):
@@ -1092,22 +1150,22 @@ def on_make(mid):
         have = seeded()
         # ours: this app put the secret there (version 12's key, or a "Make the key" that was cut short)
         ours = have and (save.load("mine", False) or (save.load("pk", None) and save.load("locked", False)))
-        if not ask("Make a new key?", ["It takes 7 minutes.", "Keep the wedgie plugged in."] + (["", "From this wedgie's own", "secret, locked in the chip."] if ours else ["", "It writes a new secret", "into the secure chip and", "locks it there for good."] if not have else ["", "From a secret that is", "already in the secure chip.", "Not put there by you? It", "may be known. Press no."]), "make it"):
+        if not ask("Make a new key?", ["It takes 3 minutes.", "Keep the wedgie plugged in."] + (["", "From this wedgie's own", "secret, locked in the chip."] if ours else ["", "It writes a new secret", "into the secure chip and", "locks it there for good."] if not have else ["", "From a secret that is", "already in the secure chip.", "Not put there by you? It", "may be known. Press no."]), "make it"):
             W.send({"id": mid, "type": "refused"})
             return
         ui.progress("Making the key", "", False)
         if not have:
             make_seed()
             save.store("mine", True)
-        lock_seed()                     # before the 7 minutes: nothing can ever replace or erase it
+        lock_seed()                     # before the long part: nothing can ever replace or erase it
         k = make_key(mid)
         if not k:
             note = "! no key: the chip"
-            W.send({"id": mid, "type": "error", "error": "the chip gave two different keys: no key was made"})
+            W.send({"id": mid, "type": "error", "error": "the chip gave two different keys, or the new key's test signature did not check: no key was made. Try again."})
             return
         count = 0
-        save.store("count", 0)
-        save.store("lpk", k)            # last: a saved key always has its nodes
+        save.store("signed", 0)
+        save.store("spk", k)            # last: a saved key always has its leaves
         key = k
         _locked(True)
         note = "key made, locked"
@@ -1219,7 +1277,13 @@ def pump():
     """One request per call, read through the one line reader (wedgie.lines)."""
     global dirty
     R = W.lines()
-    line = R.pump(_poll)
+    try:
+        line = R.pump(_poll)
+    except MemoryError:                 # no piece of the heap for the line's copy: it is lost. Say so, never die
+        print("pqsafe: a line, no room: a kept block back")
+        _lend()
+        W.send({"type": "error", "error": "no memory to read that: send it again"})
+        return
     if R.intr:                          # a Ctrl-C while sealed: the red question (hatch.py)
         R.intr = False
         if W.SEALED and not W.is_open():
@@ -1261,6 +1325,11 @@ def pump():
             dirty = True
             W.failed(m.get("id"), e)
         gc.collect()
+        m = None
+        _keep()                         # again, with the request and all it made gone: right after a signing its
+                                        # own leftovers (the key's bytes, the answer) could sit in the hole, the
+                                        # 6.6 KB block did not come back and the next bundle was refused
+                                        # (tools/pqreal.mjs, 12-09: "bad clear piece")
 
 
 def _names():
@@ -1286,8 +1355,8 @@ def _names():
 
 def run():
     global d, keys, _poll, dirty, note
-    try:                                # the signer: 11 KB of machine code in one block, never given back.
-        import pqsafe_lsf               # Taken now, while the heap is whole: at the first signing it found no
+    try:                                # the signer: 14 KB of machine code in one block, never given back.
+        import pqsafe_lsp               # Taken now, while the heap is whole: at the first signing it found no
     except MemoryError:                 # block that big after the second key was made (Austin, 12-05:
         pass                            # "MemoryError: allocating 7572 bytes" on a real wedgie)
     _names()

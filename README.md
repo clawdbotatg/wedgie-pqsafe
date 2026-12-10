@@ -1,12 +1,15 @@
 # PQ Safe Signer
 
-A wedgie app that signs Safe transactions with a post-quantum key: leanSphincs-f, from
-[SPHINCS-](https://github.com/nconsigny/SPHINCS-) by Nicolas Consigny. Hashes only (keccak). On chain the
-signature is checked by SPHINCS-'s own verifier, byte for byte. **A test. Not audited. Small money only.**
+A wedgie app that signs Safe transactions with a post-quantum key: leanSPHINCS, the Ethereum Foundation's
+([ethereum/lean-sphincs](https://github.com/ethereum/lean-sphincs)). Hashes only (keccak). The scheme is proven
+secure in Lean. On chain the signature is checked by their own verifier, byte for byte.
+**A test. Not audited (their scheme is under audit and may change). Small money only.**
 
-Version 13 (12-07) changed the key. Before, it was SLH-DSA-SHA2-128f with our own verifier: a 17 KB signature,
-about 3M gas a send. Now: 4,660 bytes, about 280K gas with both keys. A wedgie that updates makes a new key and
-new Safes. The old key and its Safes need version 12: move the money out first.
+Version 14 (12-09) changed the key to it. Version 13's was leanSphincs-f
+([SPHINCS-](https://github.com/nconsigny/SPHINCS-)), version 12's SLH-DSA-SHA2-128f. Now: a 5,646-byte
+signature, a key good for 340,000 signatures. A wedgie that updates makes a new key and new Safes. An old key
+and its Safes need the old version: move the money out first. (Version 13's key files stay on the wedgie:
+version 13, put back on from this repo's commit 7f4055d, still signs for its Safes.)
 
 Use it at [wedgie.dev/pqsafe](https://wedgie.dev/pqsafe). The plan: [wedgie.dev/pq](https://wedgie.dev/pq).
 The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbotatg/wedgie-pq).
@@ -14,11 +17,11 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 ## What it does
 
 - Makes a key from a seed in the secure chip (Trust M, data slot 9). The seed never leaves the chip.
-  Making the key takes 7 minutes, once: every one-time key of its tree (8,192) is worked out. 16 KB of the tree
-  is saved on the wedgie (nothing secret), so a signature takes seconds.
-- The key is good for 20,000 signatures (SPHINCS-'s "Light" tier). The wedgie counts them and shows the count on
-  its home screen. Past 18,000 every signing warns (hold green 3 seconds); past 20,000 the warning is red (6
-  seconds). It never refuses.
+  Making the key takes 3 minutes, once: 1,024 one-time keys are worked out. 18 KB of the tree is saved on the
+  wedgie (nothing secret), so a signature takes seconds.
+- The key is good for 340,000 signatures (their "standard users" profile: proven). The wedgie counts them and
+  shows the count on its home screen. Past 300,000 every signing warns (hold green 3 seconds); past 340,000 the
+  warning is red (6 seconds). It never refuses.
 - From version 8 it signs with two keys, and a Safe needs both: the post-quantum key, and the chip's own P-256
   key (Safe Signer's, if this wedgie has one: it never leaves the chip). The Safe's owner is
   [`BothSigner`](https://github.com/clawdbotatg/wedgie-pq/blob/master/contracts/src/BothSigner.sol). A copy of the
@@ -27,9 +30,9 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - Works out the Safe transaction hash itself from the fields it is sent.
 - Says what the transaction does with Safe Signer's own reader: the same ERC-7730 descriptors, each proven
   against roots built into the app. A token send, a new owner, a swap, a batch: in words, a page per action.
-- Nothing red on the pages: press green. It signs in about 10 seconds. The whole signature is checked on the
+- Nothing red on the pages: press green. It signs in about 40 seconds: it makes the signature twice and sends it only if both are the same (a fault can not slip a wrong one through). The whole signature is checked on the
   wedgie, the way the contract checks it, before any byte of it leaves: a glitch can't make it give out a bad
-  one. The signature is 4,660 bytes.
+  one. The signature is 5,646 bytes.
 - A small red line (not audited, ETH sent with a call, an unknown chain): hold green 3 seconds.
 - A red page (it can't read the call, a delegatecall, an unlimited approval, a gas refund):
   hold green 6 seconds.
@@ -41,8 +44,10 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 ## Know
 
 - The seed is locked in the chip for good when the key is made: nothing can rewrite, erase or read it after.
-- The saved tree (`/saves/pqsafe/n0`..`n15`) is needed to sign. Lost or damaged: nothing is signed, and the money
+- The saved tree (`/saves/pqsafe/t.bin`) is needed to sign. Lost or damaged: nothing is signed, and the money
   stays where it is until the tree is made again from the same chip (not built yet: keep small money only).
+- The key's contract on chain ([`LeanKey`](https://github.com/clawdbotatg/wedgie-pq/blob/master/contracts/src/LeanKey.sol))
+  and `BothSigner` are ours and not audited. The verifier is the Ethereum Foundation's.
 - "Locked" means the chip itself says so: the slot's lifecycle is 07, its change rule closes there, read is never,
   derive is open, and nothing outside can reset it. Anything less is shown as not locked.
 - Locking is not secrecy from the wedgie's own firmware: the firmware asks the chip to derive the key to sign.
@@ -71,14 +76,14 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
   clear-signing data of the tag in its `pqsafe_roots.py`; wedgie.dev keeps old tags.)
 - `python3 tools/test_ask.py`: every question fits its screen. Run it before a release.
 - The `.mpy` files are what the wedgie runs; `tools/sync.py` builds them from the `.py` beside each.
-- `pqsafe_lsf.mpy`: leanSphincs-f signing, machine code for the RP2040. Built from
-  [`mp/lsf/lsf.c`](https://github.com/clawdbotatg/wedgie-pq/blob/master/mp/lsf/lsf.c) (the steps are in that repo's
-  README). It gives SPHINCS-'s own test vectors byte for byte (`tools/check_lsf.py` there).
+- `pqsafe_lsp.mpy`: leanSPHINCS signing, machine code for the RP2040. Built from
+  [`mp/lsp/lsp.c`](https://github.com/clawdbotatg/wedgie-pq/blob/master/mp/lsp/lsp.c) (the steps are in that repo's
+  README). It gives ethereum/lean-sphincs's own test vectors byte for byte (`tools/check_lsp.py` there).
 - `pqsafe_addr.py`: the address of the owner contract (for both keys, or the post-quantum key alone), worked out on the wedgie (the same math as wedgie.dev's
   `src/safe/pqaddr.ts`). The home screen shows it with its blockie: it must match "this wedgie" on wedgie.dev/pqsafe.
 - `pqsafe_keccak.py`: keccak256, from Safe Signer.
 - `pqsafe_key.py`: the chip's P-256 key (find it, make it, lock it; asked of the chip only at "Make the key", then saved). Safe Signer's `safe_key.py`, copied by
   `tools/sync.py`.
 
-Saves (`/saves/pqsafe/`): `lpk`, the public key; `n0`..`n15`, its saved tree; `count`, how many times it signed;
+Saves (`/saves/pqsafe/`): `spk`, the public key; `t.bin`, its saved tree; `signed`, how many times it signed;
 `owner`, its owner contract's address. MIT.
