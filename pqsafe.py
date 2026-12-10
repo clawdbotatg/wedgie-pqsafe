@@ -57,7 +57,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-18"
+FW = "pqsafe-19"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -1004,9 +1004,8 @@ def level(lines):
 
 
 def confirm(tx):
-    """Every page, in order: green goes on, red says no. A page with red on it is held: green 3 seconds for a
-    small red line or an unknown chain, 6 for anything else red or a gas refund (audit 12-10, A7: the hold was on
-    the last page only). The last page signs, with the longest hold any page asked for."""
+    """Every page, in order: green goes on, red says no. The last one signs: a press if nothing is red, green
+    held 3 seconds for a small red line or an unknown chain, 6 for anything else red or a gas refund."""
     global signer
     signer = owner or None              # the reader calls this address "THIS wedgie"
     k = L.Keys(physical=True)
@@ -1016,7 +1015,8 @@ def confirm(tx):
     warn = pages(g, 9 if rlv == 2 else 5) if g else []      # two lines less: the chain and the nonce go under
     lvs = [level(lines) for h, lines in pp] + [rlv] * len(warn)
     n = len(lvs)
-    lvs[-1] = max(lvs)
+    lvs = [0] * (n - 1) + [max(lvs)]    # one hold, on the last page. Version 17 and 18 held every red page (audit
+                                        # A7): a Uniswap sell was five pages and four holds (Austin, 12-10: no)
     cn = CHAINS.get(tx["chainId"], "unknown chain")     # its number is on the warning page, whole
 
     def foot(i):

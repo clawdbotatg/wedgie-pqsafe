@@ -7,8 +7,7 @@ secure in Lean. On chain the signature is checked by their own verifier, byte fo
 
 A model read version 14 on 12-10 and found things to fix: [AUDIT-12-10.md](AUDIT-12-10.md). The High one (a change
 of owner to someone else's address showed with no red) is fixed in version 16: a new owner that isn't this wedgie's
-is a red page, hold 6 seconds. Version 17: every page with red on it is held, not only the last, and more
-cases take 6 seconds. The rest is open.
+is a red page, hold 6 seconds. Version 17: more cases take 6 seconds. The rest is open.
 
 Version 14 (12-09) changed the key to it. Version 13's was leanSphincs-f
 ([SPHINCS-](https://github.com/nconsigny/SPHINCS-)), version 12's SLH-DSA-SHA2-128f. Now: a 5,646-byte
