@@ -9,7 +9,7 @@ from pqsafe_keccak import keccak256 as k
 
 # ethereum/lean-sphincs's verifier, one for every key: where the deterministic deployer puts it (salt 0), the
 # same address on each chain (wedgie-pq SphincsSafeFactory.verifier())
-VERIFIER = binascii.unhexlify("e8af336614708dbd2fe73da93c9ba06bdc8451c5")
+VERIFIER = binascii.unhexlify("141120f50842b1334d7237d300cc5dd003ea28cd")
 # LeanKey's creation code (1765 bytes; wedgie-pq contracts/src/LeanKey.sol, pinned in its Sphincs.t.sol)
 KEY_CODE = binascii.unhexlify(
     b"60e0346100b157601f6106e538819003918201601f19168301916001600160401b038311848410176100b55780849260"
