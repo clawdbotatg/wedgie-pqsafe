@@ -57,7 +57,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-17"
+FW = "pqsafe-18"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
