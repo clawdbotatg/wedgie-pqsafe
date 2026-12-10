@@ -57,7 +57,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-16"
+FW = "pqsafe-17"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -992,23 +992,31 @@ def pages(groups, n):
     return out
 
 
+def level(lines):
+    """What a page's red asks of green: 0 a press, 1 a 3 s hold, 2 a 6 s hold. Only two red lines are small:
+    "not audited" and ETH sent with a call ("+ 1 ETH"). Any other red is 6 s (audit 12-10, A5: a delegatecall
+    inside a read call, "N bytes it didn't read" and an unknown token were small lines, 3 s)."""
+    lv = 0
+    for l in lines:
+        if l[1] == RED:
+            lv = max(lv, 1 if len(l) == 2 and (l[0] == "not audited" or l[0][:2] == "+ ") else 2)
+    return lv
+
+
 def confirm(tx):
-    """Every page, in order: green goes on, red says no. The last one signs: a press if nothing is red, green
-    held 3 seconds for a small red line or an unknown chain, 6 for a red page or a gas refund."""
+    """Every page, in order: green goes on, red says no. A page with red on it is held: green 3 seconds for a
+    small red line or an unknown chain, 6 for anything else red or a gas refund (audit 12-10, A7: the hold was on
+    the last page only). The last page signs, with the longest hold any page asked for."""
     global signer
     signer = owner or None              # the reader calls this address "THIS wedgie"
     k = L.Keys(physical=True)
     pp = [(h, part) for h, lines in read(tx) for part in _fit(lines)]
     gc.collect()
-    lv = 0
-    for h, lines in pp:
-        for l in lines:
-            if l[1] == RED:
-                lv = max(lv, 2 if len(l) > 2 else 1)
     rlv, g = risks(tx)
     warn = pages(g, 9 if rlv == 2 else 5) if g else []      # two lines less: the chain and the nonce go under
-    lv = max(lv, rlv)
-    n, ms = len(pp) + len(warn), (0, 3000, 6000)[lv]
+    lvs = [level(lines) for h, lines in pp] + [rlv] * len(warn)
+    n = len(lvs)
+    lvs[-1] = max(lvs)
     cn = CHAINS.get(tx["chainId"], "unknown chain")     # its number is on the warning page, whole
 
     def foot(i):
@@ -1019,14 +1027,17 @@ def confirm(tx):
                 return f
         raise ValueError("too much to show")    # never a chain or a nonce cut short
 
+    def ms(i):
+        return (0, 3000, 6000)[lvs[i]]
+
     def yes(i):
-        return "next" if i < n - 1 else "hold %d seconds" % (ms // 1000) if ms else "sign"
+        return "hold %d seconds" % (ms(i) // 1000) if ms(i) else "next" if i < n - 1 else "sign"
     for i, (h, lines) in enumerate(pp):
-        if not _page(h, lines, yes(i), k, foot(i), tx["safe"], ms if i == n - 1 else 0):
+        if not _page(h, lines, yes(i), k, foot(i), tx["safe"], ms(i)):
             return False
     for j, p in enumerate(warn):
         i = len(pp) + j
-        if not ask([] if rlv == 2 else ["Careful"], p + ["", (foot(i), WHITE)], yes(i), ms if i == n - 1 else 0, rlv):
+        if not ask([] if rlv == 2 else ["Careful"], p + ["", (foot(i), WHITE)], yes(i), ms(i), rlv):
             return False
     return True
 

@@ -8,7 +8,7 @@ The whole review (contracts, verifier, signer, app) and the reports word for wor
 [wedgie-pq MYTHOS-12-10.md](https://github.com/clawdbotatg/wedgie-pq/blob/master/MYTHOS-12-10.md). The two on this
 app: `audit/2026-12-10/device-app-signing.md` and `device-app-screen.md` there.
 
-**A1 is fixed in version 16. The rest is open.**
+**A1 is fixed in version 16, A5 and A7 in version 17. The rest is open.**
 
 ## To fix in the app
 
@@ -20,9 +20,9 @@ Line numbers are at `cd2add9`.
 | A2 | Medium | **"Daily limit" pages can give another key the Safe.** A batch of Zodiac Roles calls (`assignRoles`, `enableModule`, `scopeFunction` with delegatecall) shows as "Daily limit" pages, white or 3 s. A rule it can't read is a small red line only (`pqsafe_read.py:103`). | A rule it can't read, or one that allows delegatecall: red page, 6 s. `assignRoles` to a key it doesn't know: red. | open |
 | A3 | Medium | **The page picks which keys sign and the screen never says.** `both` comes from the page (`pqsafe.py:1004`). And the chip key signs the Safe's bare hash, which a Safe owned by the passkey signer alone also takes: this app can sign for Safe Signer's Safes, under its warn-only rules. | Say on the last page which keys sign. "Post-quantum key only" when a chip key exists: a warning. The real fix is in the contract (C1 below). | open |
 | A4 | Medium | **The wedgie never shows a Safe's address.** Only the owner contract's. A bad page shows a deposit address of a Safe it owns. | Work out `safeAt(owner, n)` on the wedgie and show it. Mark a Safe that is none of this wedgie's. | open |
-| A5 | Medium | **Some 6-second cases get 3 seconds** (`pqsafe.py:971-972`): a delegatecall inside a call a descriptor reads, `approveHash`, "N bytes it didn't read", an unknown token. | Those lines: level 2. | open |
+| A5 | Medium | **Some 6-second cases get 3 seconds** (`pqsafe.py:971-972`): a delegatecall inside a call a descriptor reads, `approveHash`, "N bytes it didn't read", an unknown token. | Those lines: level 2. | **fixed, version 17.** Only two red lines are small (3 s): "not audited" and ETH sent with a call. Any other red is 6 s |
 | A6 | Low | `safeTxGas` is signed and never shown. Not zero: whoever sends it can make it fail and still use the nonce (and one signature). | A warning line when it isn't 0. | open |
-| A7 | Low | The hold is on the last page, not on the red one. | Hold on every page with a red line. | open |
+| A7 | Low | The hold is on the last page, not on the red one. | Hold on every page with a red line. | **fixed, version 17.** Each page with red is held (3 s or 6 s); the last page takes the longest hold any page asked for |
 | A8 | Low | ETH sent with a call can go unshown when a descriptor hides the value field (`pqsafe_7730.py`, `value_shown`). | Mark it shown only when drawn. | open, needs a descriptor of that shape |
 | A9 | Low | MultiSend 1.5.0 takes `to` = 0 as the Safe itself. The page says "on 0x0000…". | For those two addresses, read 0 as the Safe. | open, unsure: read MultiSend 1.5.0 |
 | A10 | Low | "All free memory is zeroed" may stop early: the list that holds the blocks can't grow (`pqsafe.py:246-254`). | A linked chain of blocks, no list. | open, unsure: print `len(held)` after a signing |
