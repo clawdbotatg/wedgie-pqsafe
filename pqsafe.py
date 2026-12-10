@@ -26,6 +26,8 @@
 #   {"id":2,"type":"pq_make"} -> asks, makes the seed if the chip has none, locks it for good, works the key out
 #     (3 minutes; lines '@making <n>' on the way, n of 1024), then pq_key ("locked": true).
 #     Or {"type":"refused"}.
+#     From version 15 a wedgie with no key says "No key yet, press green" and starts the same thing on a real
+#     press, with no request (Austin, 12-10: a key isn't started from a website). Its answer then has "id": null.
 #   {"id":3,"type":"pq_lock"} -> a key from before version 6: asks (hold 3 s), locks its secret in the chip for
 #     good -> {"type":"pq_lock","locked":true}. Already locked: the same answer, no question.
 #   {"type":"pq_clear","at":0,"n":<bytes>,"hex":".."} (or "raw": k and k bytes after the line) -> {"type":"pq_clear",
@@ -55,7 +57,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-14"
+FW = "pqsafe-15"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -468,9 +470,9 @@ def draw_home():
         d.center_text(key[18:36], 114, WHITE)
         d.center_text("wedgie.dev/pqsafe", 150, GREY)
     else:
-        d.center_text("No key yet", 92, WHITE, 2)
-        d.center_text("Make one at", 136, GREY)
-        d.center_text("wedgie.dev/pqsafe", 150, GREY)
+        d.center_text("No key yet", 84, WHITE, 2)      # made here, on a real press of green (version 15: it
+        d.center_text("Press green", 124, GREEN, 2)    # was a button on the website; Austin, 12-10)
+        d.center_text("to make one", 150, GREY)
     if key and not locked:
         d.center_text("key not locked", 194, RED)
     elif key and owner:
@@ -1374,7 +1376,12 @@ def run():
                        pq_clear=clear_tag(),
                    pq_review=review_round()))
     while True:
-        keys.pressed()
+        if "A" in keys.pressed() and not key:       # no key yet: green asks "Make a new key?", green again makes it
+            try:
+                on_make(None)
+            except Exception as e:
+                W.failed(None, e)
+            dirty = True
         pump()
         if dirty:
             draw_home()

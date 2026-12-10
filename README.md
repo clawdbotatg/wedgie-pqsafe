@@ -59,6 +59,7 @@ The contracts and the signer's C source: [wedgie-pq](https://github.com/clawdbot
 - A call with no descriptor shows as a red "Unknown: can't read this". The Safe's own call to itself that it can't
   read: a red "Danger: can take all".
 - A secret already in the chip is used only after "Make the key" asks.
+- The key is started on the wedgie (version 15): with no key it says "No key yet, press green". Green asks "Make a new key?", green again makes it. The website only says to follow the wedgie.
 - The second key: Safe Signer's key is taken up as it is (locked already, nothing is written). A chip with none
   gets one after "Add the chip key?" asks: made in the chip and locked for good, as Safe Signer makes its own. It
   would replace an unlocked key of a Safe Signer older than version 13: update that first.
