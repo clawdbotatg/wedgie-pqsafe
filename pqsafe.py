@@ -57,7 +57,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-15"
+FW = "pqsafe-16"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -143,6 +143,8 @@ key = None          # the public key, 72 hex, or None
 curve = None        # the chip's P-256 key, {"x": "0x..", "y": "0x.."}, or None: with it a Safe's owner needs both
 owner = None        # the owner contract's address, "0x.." checksummed (pqsafe_addr.py), or None: what owns a Safe.
                     # With a P-256 key it is the one that needs both keys; without, the post-quantum key's alone
+signer = None       # owner, under the name the reader looks for (pqsafe_book.name: "THIS wedgie"). Set in confirm.
+                    # Version 15 and before had no such name: the label never showed (audit 12-10, A1)
 count = 0           # how many times this key signed (saved before each signing starts)
 locked = False      # its secret is locked in the chip for good (what was saved when it was locked)
 note = ""
@@ -946,7 +948,36 @@ def risks(tx):
     if tx["chainId"] not in CHAINS:
         lv = lv or 1
         g.append(["A chain this app doesn't", "know:"] + _rows(str(tx["chainId"])))
+    me, seen = (owner or "").lower(), []
+    for a in new_owners(tx["data"]) if tx["data"] else ():      # a new owner that isn't this wedgie's (audit 12-10, A1)
+        if a != me and a not in seen:
+            seen.append(a)
+            lv = 2
+            g.append(["New owner is not", "this wedgie:"] + _rows(a) + ["It can take all."])
     return lv, g
+
+
+def new_owners(data, deep=0):
+    """The addresses a Safe owner call puts in: addOwnerWithThreshold's, swapOwner's new one. Inside a MultiSend
+    batch too, whatever each call's target (MultiSend 1.5.0 reads a target of 0 as the Safe)."""
+    m = memoryview(data)
+    s = bytes(m[:4])
+    if s == b"\x0d\x58\x2f\x13" and len(m) >= 36:
+        return [hx(m[16:36])]
+    if s == b"\xe3\x18\xb5\x2b" and len(m) >= 100:
+        return [hx(m[80:100])]
+    out = []
+    if s == b"\x8d\x80\xff\x0a" and deep < 3 and len(m) >= 68:
+        i = 4 + int.from_bytes(bytes(m[4:36]), "big")
+        if i + 32 > len(m):
+            return out
+        end = min(i + 32 + int.from_bytes(bytes(m[i:i + 32]), "big"), len(m))
+        i += 32
+        while i + 85 <= end:
+            n = int.from_bytes(bytes(m[i + 53:i + 85]), "big")
+            out.extend(new_owners(m[i + 85:min(i + 85 + n, end)], deep + 1))
+            i += 85 + n
+    return out
 
 
 def pages(groups, n):
@@ -964,6 +995,8 @@ def pages(groups, n):
 def confirm(tx):
     """Every page, in order: green goes on, red says no. The last one signs: a press if nothing is red, green
     held 3 seconds for a small red line or an unknown chain, 6 for a red page or a gas refund."""
+    global signer
+    signer = owner or None              # the reader calls this address "THIS wedgie"
     k = L.Keys(physical=True)
     pp = [(h, part) for h, lines in read(tx) for part in _fit(lines)]
     gc.collect()

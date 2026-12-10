@@ -8,7 +8,7 @@ The whole review (contracts, verifier, signer, app) and the reports word for wor
 [wedgie-pq MYTHOS-12-10.md](https://github.com/clawdbotatg/wedgie-pq/blob/master/MYTHOS-12-10.md). The two on this
 app: `audit/2026-12-10/device-app-signing.md` and `device-app-screen.md` there.
 
-**Fix A1 before real money.**
+**A1 is fixed in version 16. The rest is open.**
 
 ## To fix in the app
 
@@ -16,7 +16,7 @@ Line numbers are at `cd2add9`.
 
 | # | How bad | What is wrong | Fix | Status |
 | --- | --- | --- | --- | --- |
-| A1 | **High** | **A new owner that isn't this wedgie's looks ordinary.** `pqsafe_book.py:59-62` reads `pqsafe.signer` to call an address "THIS wedgie". `pqsafe.py` has no `signer`: its name is `owner`. So the label never shows. No owner call (`swapOwner`, `addOwnerWithThreshold`, `removeOwner`, `changeThreshold`) is red. A bad page sends "add owner" with its own address when the user clicks "Make it need both keys": the same page but for 40 hex digits, one press, the Safe is gone. | Set `signer` where `owner` is set. Any owner change whose new owner is not this wedgie's: a red page, hold 6 s. Inside batches too. | open. Seen in the code. Not tried on a wedgie: sign an honest one and one to a random address, compare the pages |
+| A1 | **High** | **A new owner that isn't this wedgie's looks ordinary.** `pqsafe_book.py:59-62` reads `pqsafe.signer` to call an address "THIS wedgie". `pqsafe.py` has no `signer`: its name is `owner`. So the label never shows. No owner call (`swapOwner`, `addOwnerWithThreshold`, `removeOwner`, `changeThreshold`) is red. A bad page sends "add owner" with its own address when the user clicks "Make it need both keys": the same page but for 40 hex digits, one press, the Safe is gone. | Set `signer` where `owner` is set. Any owner change whose new owner is not this wedgie's: a red page, hold 6 s. Inside batches too. | **fixed, version 16.** `signer` is set, so this wedgie's own owner contract reads "THIS wedgie". A new owner that isn't it (`addOwnerWithThreshold`, `swapOwner`, alone or in a MultiSend batch) gets a red page, "New owner is not this wedgie: … It can take all.", hold 6 s. `tools/test_owner.py`; on the virtual chip `tools/pqchip.mjs` in wedgie-dev. Not on a real wedgie yet. `removeOwner` and `changeThreshold` are not red: they give no one new the Safe |
 | A2 | Medium | **"Daily limit" pages can give another key the Safe.** A batch of Zodiac Roles calls (`assignRoles`, `enableModule`, `scopeFunction` with delegatecall) shows as "Daily limit" pages, white or 3 s. A rule it can't read is a small red line only (`pqsafe_read.py:103`). | A rule it can't read, or one that allows delegatecall: red page, 6 s. `assignRoles` to a key it doesn't know: red. | open |
 | A3 | Medium | **The page picks which keys sign and the screen never says.** `both` comes from the page (`pqsafe.py:1004`). And the chip key signs the Safe's bare hash, which a Safe owned by the passkey signer alone also takes: this app can sign for Safe Signer's Safes, under its warn-only rules. | Say on the last page which keys sign. "Post-quantum key only" when a chip key exists: a warning. The real fix is in the contract (C1 below). | open |
 | A4 | Medium | **The wedgie never shows a Safe's address.** Only the owner contract's. A bad page shows a deposit address of a Safe it owns. | Work out `safeAt(owner, n)` on the wedgie and show it. Mark a Safe that is none of this wedgie's. | open |

@@ -5,8 +5,9 @@ A wedgie app that signs Safe transactions with a post-quantum key: leanSPHINCS, 
 secure in Lean. On chain the signature is checked by their own verifier, byte for byte.
 **A test. Not audited (their scheme is under audit and may change). Small money only.**
 
-A model read version 14 on 12-10 and found things to fix, one of them High (a change of owner to someone else's
-address shows with no red): [AUDIT-12-10.md](AUDIT-12-10.md). Not fixed yet.
+A model read version 14 on 12-10 and found things to fix: [AUDIT-12-10.md](AUDIT-12-10.md). The High one (a change
+of owner to someone else's address showed with no red) is fixed in version 16: a new owner that isn't this wedgie's
+is a red page, hold 6 seconds. The rest is open.
 
 Version 14 (12-09) changed the key to it. Version 13's was leanSphincs-f
 ([SPHINCS-](https://github.com/nconsigny/SPHINCS-)), version 12's SLH-DSA-SHA2-128f. Now: a 5,646-byte
