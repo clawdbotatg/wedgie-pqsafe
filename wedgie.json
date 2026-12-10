@@ -3,7 +3,7 @@
     {
       "mod": "pqsafe",
       "name": "PQ Safe Signer",
-      "about": "A test: sign Safe transactions with a post-quantum key (leanSPHINCS, the Ethereum Foundation's). Small money only. Use it at wedgie.dev/pqsafe.",
+      "about": "A test: sign Safe transactions with a post-quantum key (the Ethereum Foundation's leanSPHINCS). Small money only. wedgie.dev/pqsafe",
       "files": [
         "pqsafe.mpy",
         "pqsafe_addr.mpy",
