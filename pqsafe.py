@@ -61,7 +61,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-20"
+FW = "pqsafe-21"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -687,6 +687,27 @@ def on_clear(mid, m):
     W.send({"id": mid, "type": "pq_clear", "have": clear_have})
 
 
+busy_at = 0             # when "Reading the transaction" went up (0: it isn't up)
+
+
+def _reading():
+    """The busy screen for a read, drawn once: every call of a batch and every retry drew it again, and with
+    the home screen back between them a real wedgie flashed through a Uniswap sell (Austin, 12-10)."""
+    global busy_at
+    if not busy_at:
+        ui.progress("Reading the transaction", "", False)
+    busy_at = time.ticks_ms() or 1
+
+
+def _reader():
+    """All of the reader loaded now, on a clean heap, before a call is read. Loaded when first needed, in the
+    middle of a read, a part found no room: the heap was in pieces by then (tools/pqchip.mjs --sell, 12-10: a
+    swap's read failed on 1,148 bytes with 25 KB free). pqsafe_keccak is source: it compiles here."""
+    gc.collect()
+    import pqsafe_keccak, pqsafe_7730, pqsafe_book, pqsafe_8362
+    gc.collect()
+
+
 def on_pre(mid, m):
     """One call of a MultiSend batch, read now from the bundle just sent; the bundle's block is then free for the
     next call's. All of a batch's descriptors at once can be more than a wedgie holds: a Uniswap sell (approve,
@@ -728,7 +749,8 @@ def on_pre(mid, m):
                 ln = int.from_bytes(bytes(b[j + 53:j + 85]), "big")
                 if k == i:
                     if cb and not b[j] and ln >= 4:
-                        ui.progress("Reading the transaction", "", False)
+                        _reading()
+                        _reader()
                         import pqsafe_7730
                         r = pqsafe_7730.read({"chainId": c, "safe": a, "operation": 0, "data": b[j + 85:j + 85 + ln],
                                               "to": hx(b[j + 1:j + 21]), "value": int.from_bytes(bytes(b[j + 21:j + 53]), "big")}, cb)
@@ -965,6 +987,7 @@ def read(tx):
     pages = None
     if tx.get("clear"):                 # descriptors came along: read before pqsafe_read takes the heap
         try:
+            _reader()
             import pqsafe_7730
             if tx["operation"]:
                 tx["pre"] = pqsafe_7730.reads(tx)
@@ -1131,7 +1154,7 @@ def confirm(tx):
 
 
 def on_sign(mid, t):
-    global note, room, clear_buf
+    global note, room, clear_buf, busy_at
     if not key:
         W.send({"id": mid, "type": "error", "error": "no key yet"})
         return
@@ -1148,7 +1171,7 @@ def on_sign(mid, t):
     try:
         for left in (3, 2, 1, 0):       # out of memory: what's kept back to the heap, twice; then the page this
             try:                        # app makes with no reader. Never an error for want of memory
-                ui.progress("Reading the transaction", "", False)
+                _reading()
                 h = safe_tx_hash(tx)
                 gc.collect()
                 ok = confirm(tx)
@@ -1169,6 +1192,7 @@ def on_sign(mid, t):
         return
     finally:
         tx["data"] = tx["clear"] = None
+        busy_at = 0
     hx_ = hx(h)
     if not ok:
         note = "! not signed"
@@ -1364,55 +1388,60 @@ def on_lock(mid):
 # ---- USB -------------------------------------------------------------------------------------------
 
 def handle(m):
-    global dirty
+    global dirty, busy_at
     mid, t = m.get("id"), m.get("type")
-    if t == "pq_key":
-        W.send({"id": mid, "type": "pq_key", "pk": key, "scheme": SCHEME, "count": count, "app": FW, "locked": locked, "curve": curve})
-    elif t == "pq_lock":
-        try:
-            on_lock(mid)
-        finally:
-            _unload()
-        dirty = True
-    elif t == "pq_make":
-        try:
-            on_make(mid)
-        finally:
-            _unload()
-        dirty = True
-    elif t == "pq_sign":
-        on_sign(mid, m.get("tx") or {})
-        dirty = True
-    elif t == "pq_data":
-        on_data(mid, m)
-    elif t == "pq_clear":
-        on_clear(mid, m)
-    elif t == "pq_pre":
-        on_pre(mid, m)
-        dirty = True
-    elif t == "pq_review":              # a signed clear-review round: robot-checked descriptors
-        import pqsafe_7730
-        try:
-            W.send({"id": mid, "type": "pq_review", "round": pqsafe_7730.take_review(m)})
-        finally:
-            _unclear()
-    elif t == "hello":
-        W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
-                       pq_clear=clear_tag(), pq_pre=1,
-                       pq_review=review_round()))
-    else:                               # hello's cousins, shots, jobs, open: the slot's
-        import slot
-        _lend()                         # the slot's answer can be one long line (a firmware update's check of its
-        try:                            # files: 2.4 KB), and with the signer loaded no piece of heap was that long
-            slot.handle(m)              # (tools/chipprobe.mjs, 12-08). A kept block goes back for it
-        finally:
-            _keep()
-        dirty = True
+    try:
+        if t == "pq_key":
+            W.send({"id": mid, "type": "pq_key", "pk": key, "scheme": SCHEME, "count": count, "app": FW, "locked": locked, "curve": curve})
+        elif t == "pq_lock":
+            try:
+                on_lock(mid)
+            finally:
+                _unload()
+            dirty = True
+        elif t == "pq_make":
+            try:
+                on_make(mid)
+            finally:
+                _unload()
+            dirty = True
+        elif t == "pq_sign":
+            on_sign(mid, m.get("tx") or {})
+            dirty = True
+        elif t == "pq_data":
+            on_data(mid, m)
+        elif t == "pq_clear":
+            on_clear(mid, m)
+        elif t == "pq_pre":                 # the busy screen stays up till its pq_sign (no home screen between calls)
+            on_pre(mid, m)
+        elif t == "pq_review":              # a signed clear-review round: robot-checked descriptors
+            import pqsafe_7730
+            try:
+                W.send({"id": mid, "type": "pq_review", "round": pqsafe_7730.take_review(m)})
+            finally:
+                _unclear()
+        elif t == "hello":
+            W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
+                           pq_clear=clear_tag(), pq_pre=1,
+                           pq_review=review_round()))
+        else:                               # hello's cousins, shots, jobs, open: the slot's
+            import slot
+            _lend()                         # the slot's answer can be one long line (a firmware update's check of its
+            try:                            # files: 2.4 KB), and with the signer loaded no piece of heap was that long
+                slot.handle(m)              # (tools/chipprobe.mjs, 12-08). A kept block goes back for it
+            finally:
+                _keep()
+            dirty = True
+    finally:
+        if dirty:                       # the home screen comes back: the busy screen is no longer up
+            busy_at = 0
 
 
 def pump():
     """One request per call, read through the one line reader (wedgie.lines)."""
-    global dirty
+    global dirty, busy_at, pre
+    if busy_at and time.ticks_diff(time.ticks_ms(), busy_at) > 30000:      # a batch read ahead and no pq_sign came:
+        busy_at, pre, dirty = 0, None, True                                # never left on the busy screen
     R = W.lines()
     try:
         line = R.pump(_poll)
