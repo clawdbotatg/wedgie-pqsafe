@@ -34,6 +34,10 @@
 #     "have":n}: the next transaction's clear-signing bundle, in pieces (Safe Signer's safe_clear).
 #   {"type":"pq_data","at":0,"hex":".."} -> {"type":"pq_data","have":n}: its data in pieces, when it's long; the
 #     pq_sign then says "data":"@".
+#   {"type":"pq_pre","call":i,"chainId":c,"safe":"0x.."} -> {"type":"pq_pre","call":i,"read":true|false}: call i of
+#     a MultiSend batch, read now from the bundle just sent (version 20). Order: the data (pq_data), then for each
+#     call its own bundle (pq_clear) and a pq_pre, then pq_sign with "data":"@" and no bundle. For a batch whose
+#     descriptors together are more than one bundle holds. hello says "pq_pre": 1.
 #   {"type":"pq_review","round":n,"registry":"..","root":"..","signature":".."} -> {"type":"pq_review","round":n}:
 #     a signed clear-review round (Safe Signer's safe_review).
 #   {"id":3,"type":"pq_sign","tx":{"chainId":1,"safe":"0x..","to":"0x..","value":"1000","data":"0x","operation":0,
@@ -57,7 +61,7 @@ import save
 import ui
 from ui import WHITE, INK, MUTED, GREY, GREEN, GREEN_D, RED
 
-FW = "pqsafe-19"
+FW = "pqsafe-20"
 ASK_MS = 120000
 SIG = 5646
 SCHEME = "leansphincs"
@@ -551,6 +555,8 @@ room = None             # the block the joined data lands in
 clear = []              # the clear-signing bundle: pieces, or a view of clear_buf
 clear_buf = None
 clear_have = 0
+pre = None              # a batch read call by call, ahead of pq_sign (on_pre): {"c": chain, "s": Safe, "d": its data,
+                        # "p": {the call's place: its page, or why not}}
 
 
 def hold():
@@ -580,11 +586,11 @@ def _piece(m):
 
 
 def on_data(mid, m):
-    global pieces, have
+    global pieces, have, pre
     at = m.get("at")
     b = _piece(m)
     if at == 0:
-        pieces, have = [], 0
+        pieces, have, pre = [], 0, None
         hold()
     if b is not None and have + len(b) > MAX_DATA:
         pieces, have = [], 0
@@ -681,6 +687,71 @@ def on_clear(mid, m):
     W.send({"id": mid, "type": "pq_clear", "have": clear_have})
 
 
+def on_pre(mid, m):
+    """One call of a MultiSend batch, read now from the bundle just sent; the bundle's block is then free for the
+    next call's. All of a batch's descriptors at once can be more than a wedgie holds: a Uniswap sell (approve,
+    Permit2, swap) is 7.3 KB against 6.6, and the swap came up "Unknown" (Austin, 12-10). The data comes first
+    (pq_data), then for each call its bundle (pq_clear) and this. The page says the chain and the Safe: on_sign
+    takes these pages only for that chain, that Safe and this very data."""
+    global pre, pieces, have, clear, clear_have, room
+    i = m.get("call")
+    parts, n, clear, clear_have = clear, clear_have, [], 0
+    try:
+        c, a = _num(m.get("chainId"), "chainId"), _adr(m.get("safe"), "safe")
+        if type(i) is not int or not 0 <= i < 64:
+            raise ValueError("bad call")
+        if pre is None:
+            if not have:
+                raise ValueError("the data first")
+            d, pieces, have = pieces, [], 0
+            room = None
+            pre = {"c": c, "s": a, "d": _join(d), "p": {}}
+            d = None
+        elif pre["c"] != c or pre["s"] != a:
+            raise ValueError("another Safe")
+    except (ValueError, MemoryError) as e:
+        pre = None
+        W.send({"id": mid, "type": "error", "error": "bad pre: %s" % (e or "no memory")})
+        return
+    r = cb = None
+    try:
+        cb = (parts if n == len(parts) else None) if isinstance(parts, memoryview) else _join(parts) if parts else None
+    except MemoryError:
+        pass
+    parts = None
+    for left in (2, 1, 0):              # out of memory: what's kept goes back to the heap, as on_sign does. Then this
+        try:                            # call is read without its descriptor, never an error
+            d = pre["d"]
+            b = memoryview(d)[68:68 + int.from_bytes(d[36:68], "big")]      # the batch, as pqsafe_7730.reads walks it
+            j = k = 0
+            while j + 85 <= len(b):
+                ln = int.from_bytes(bytes(b[j + 53:j + 85]), "big")
+                if k == i:
+                    if cb and not b[j] and ln >= 4:
+                        ui.progress("Reading the transaction", "", False)
+                        import pqsafe_7730
+                        r = pqsafe_7730.read({"chainId": c, "safe": a, "operation": 0, "data": b[j + 85:j + 85 + ln],
+                                              "to": hx(b[j + 1:j + 21]), "value": int.from_bytes(bytes(b[j + 21:j + 53]), "big")}, cb)
+                    break
+                j += 85 + ln
+                k += 1
+            break
+        except MemoryError as e:
+            print("pqsafe: pre: no memory, tries left:", left, e)
+            r = b = e = pqsafe_7730 = None      # the name too: a reader still held here isn't unloaded
+            _unclear()
+            _unload()
+            _lend()
+        except Exception as e:          # a bundle that breaks the reader: read without it
+            print("pqsafe: pre:", e)
+            r = None
+            break
+    b = cb = pqsafe_7730 = None
+    _unclear()
+    pre["p"][i] = r
+    W.send({"id": mid, "type": "pq_pre", "call": i, "read": isinstance(r, tuple)})
+
+
 # ---- its fields ---------------------------------------------------------------------------------------
 
 def _num(v, what):
@@ -701,7 +772,7 @@ def _adr(v, what):
 def parse(t):
     """The fields, checked, the way the reader takes them. data "@": the pieces sent ahead. A bundle sent ahead
     comes along as tx["clear"]. Both are used up, whatever happens."""
-    global pieces, have, room, clear, clear_have
+    global pieces, have, room, clear, clear_have, pre
     if t.get("data") == "@":
         room = None
     parts, n, clear, clear_have = clear, clear_have, [], 0
@@ -710,9 +781,12 @@ def parse(t):
     except MemoryError:                 # no block for it: the pages without it, never an error
         cb = None
     parts, pieces, have = pieces, [], 0
+    was, pre = pre, None
     data = t.get("data") or "0x"
     if data == "@":
-        data = _join(parts)
+        if not was and not parts:
+            raise ValueError("no data")     # "@" with nothing sent ahead: never an empty transaction in its place
+        data = was["d"] if was and not parts else _join(parts)      # read call by call already (on_pre): that data
         parts = None
         gc.collect()
     else:
@@ -730,6 +804,8 @@ def parse(t):
         raise ValueError("bad operation")
     tx["clear"] = cb
     tx["sim"] = None
+    if was and data is was["d"] and tx["operation"] == 1 and was["c"] == tx["chainId"] and was["s"] == tx["safe"]:
+        tx["pre"] = was["p"]            # its calls' pages, read ahead: only for this chain, this Safe, this data
     return tx
 
 
@@ -916,7 +992,19 @@ def read(tx):
             import pqsafe_read
         acts = None
         try:
-            acts = pqsafe_read.batch(tx)
+            if tx["operation"] and tx.get("pre"):
+                # its calls are read already: the batch is walked in place, not copied. A copy is one block the
+                # size of the batch, and with the reader loaded no heap had 4 KB in one piece (tools/pqchip.mjs
+                # --sell, 12-10: a 3.5 KB swap). A long call whose page is made stays in place too
+                v = dict(tx)
+                v["data"] = memoryview(tx["data"])
+                acts = pqsafe_read.batch(v)
+                v = None
+                for a in acts or ():
+                    if not (isinstance(a["pre"], tuple) and len(a["data"]) > 256):
+                        a["data"] = bytes(a["data"])
+            else:
+                acts = pqsafe_read.batch(tx)
             pages = [pqsafe_read.describe(tx)] if acts is None else pqsafe_read.fold(acts)
         except ValueError:              # a bad batch
             pages = None
@@ -1299,6 +1387,9 @@ def handle(m):
         on_data(mid, m)
     elif t == "pq_clear":
         on_clear(mid, m)
+    elif t == "pq_pre":
+        on_pre(mid, m)
+        dirty = True
     elif t == "pq_review":              # a signed clear-review round: robot-checked descriptors
         import pqsafe_7730
         try:
@@ -1307,7 +1398,7 @@ def handle(m):
             _unclear()
     elif t == "hello":
         W.send(W.hello(mid, running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
-                       pq_clear=clear_tag(),
+                       pq_clear=clear_tag(), pq_pre=1,
                        pq_review=review_round()))
     else:                               # hello's cousins, shots, jobs, open: the slot's
         import slot
@@ -1417,7 +1508,7 @@ def run():
         print("pqsafe: no key:", e)
     find_owner()
     W.send(W.hello(None, type="ready", running="pqsafe", app=FW, pq=key, pq_scheme=SCHEME, pq_count=count, pq_owner=owner or None, pq_curve=curve, pq_chunk=CHUNK, pq_raw=RAW,
-                       pq_clear=clear_tag(),
+                       pq_clear=clear_tag(), pq_pre=1,
                    pq_review=review_round()))
     while True:
         if "A" in keys.pressed() and not key:       # no key yet: green asks "Make a new key?", green again makes it
